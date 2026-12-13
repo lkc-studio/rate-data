@@ -6,7 +6,7 @@
  * - FRED (free key: https://fred.stlouisfed.org/docs/api/api_key.html): GS10, GS2, FEDFUNDS monthly from 2000,
  *   plus the latest daily DGS10 / DGS2 for the watchlist.
  * - HKMA open API: overnight and 1-month HIBOR (no key needed).
- * - data/manual.json: values with no free official API (CME FedWatch odds, dot plot, HSBC prime, gold, DXY).
+ * - data/manual.json: values with no free official API (CME FedWatch odds, dot plot, HSBC prime, DXY; core PCE and unemployment are fallbacks only).
  *
  * Run daily by .github/workflows/update-data.yml; point EXPO_PUBLIC_DATA_URL at the published feed.json.
  */
@@ -78,6 +78,21 @@ function withPrev(id, now, old) {
   return { ...now, prev, prevLabel: '前一日', source: 'gold-api.com 現貨' };
 }
 
+/** Core PCE inflation (year-on-year, FRED PCEPILFE) and the unemployment rate (FRED UNRATE). Falls back to manual.json. */
+async function autoMacro() {
+  const [pce, ur] = await Promise.all([
+    fred('PCEPILFE', { units: 'pc1', sort_order: 'desc', limit: '3' }),
+    fred('UNRATE', { sort_order: 'desc', limit: '3' }),
+  ]);
+  return {
+    corePce: +pce[0].value.toFixed(1),
+    corePceMonth: pce[0].date.slice(0, 7),
+    unemployment: ur[0].value,
+    unemploymentMonth: ur[0].date.slice(0, 7),
+    source: 'FRED PCEPILFE (y/y), UNRATE',
+  };
+}
+
 const [y10, y2, ff, d10, d2] = await Promise.all([monthly('GS10'), monthly('GS2'), monthly('FEDFUNDS'), latestDaily('DGS10'), latestDaily('DGS2')]);
 const old = await previousFeed();
 const stocks = {};
@@ -118,7 +133,7 @@ const feed = {
   series: { y10: { start: y10.start, values: y10.values }, y2: { start: y2.start, values: y2.values }, ff: { start: ff.start, values: ff.values } },
   quotes,
   fedwatch: manual.fedwatch,
-  macro: manual.macro,
+  macro: { ...manual.macro, ...(await autoMacro().catch((e) => (console.warn(String(e), '— using manual macro'), {}))) },
 };
 await mkdir(new URL('../data/', import.meta.url), { recursive: true });
 await writeFile(new URL('../data/feed.json', import.meta.url), JSON.stringify(feed));
