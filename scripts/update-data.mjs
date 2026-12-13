@@ -3,8 +3,8 @@
  * Builds data/feed.json for the app (Node 20+).
  *   FRED_API_KEY=xxxx node scripts/update-data.mjs
  *
- * - FRED (free key: https://fred.stlouisfed.org/docs/api/api_key.html): GS10, GS2, FEDFUNDS monthly from 2000,
- *   plus the latest daily DGS10 / DGS2 for the watchlist.
+ * - FRED (free key: https://fred.stlouisfed.org/docs/api/api_key.html): GS10, GS2, GS20, FEDFUNDS monthly from 2000,
+ *   plus the latest daily DGS10 / DGS2 / DGS20 for the watchlist.
  * - HKMA open API: overnight and 1-month HIBOR (no key needed).
  * - data/manual.json: values with no free official API (CME FedWatch odds, dot plot, HSBC prime, DXY; core PCE and unemployment are fallbacks only).
  *
@@ -94,6 +94,8 @@ async function autoMacro() {
 }
 
 const [y10, y2, ff, d10, d2] = await Promise.all([monthly('GS10'), monthly('GS2'), monthly('FEDFUNDS'), latestDaily('DGS10'), latestDaily('DGS2')]);
+// 20-year Treasury (monthly GS20 for the chart, daily DGS20 for the watchlist). Optional: the feed still builds without it.
+const [y20, d20] = await Promise.all([monthly('GS20'), latestDaily('DGS20')]).catch((e) => (console.warn(String(e), '— skipping 20-year'), [null, null]));
 const old = await previousFeed();
 const stocks = {};
 for (const [id, series, name] of [['spx', 'SP500', 'FRED SP500'], ['ndq', 'NASDAQCOM', 'FRED NASDAQCOM'], ['dji', 'DJIA', 'FRED DJIA'], ['vix', 'VIXCLS', 'FRED VIXCLS']]) {
@@ -108,6 +110,7 @@ const manual = JSON.parse(await readFile(new URL('../data/manual.json', import.m
 
 const quotes = {
   ust10: { value: d10.now.value, prev: d10.prev.value, prevLabel: '前一日', asOf: d10.now.date, source: 'FRED DGS10' },
+  ...(d20 ? { ust20: { value: d20.now.value, prev: d20.prev.value, prevLabel: '前一日', asOf: d20.now.date, source: 'FRED DGS20' } } : {}),
   ust2: { value: d2.now.value, prev: d2.prev.value, prevLabel: '前一日', asOf: d2.now.date, source: 'FRED DGS2' },
   curve: { value: +(d10.now.value - d2.now.value).toFixed(2), prev: +(d10.prev.value - d2.prev.value).toFixed(2), prevLabel: '前一日', asOf: d10.now.date, source: '由 DGS10、DGS2 計算' },
   effr: { value: ff.last.value, prev: ff.values[ff.values.length - 2], prevLabel: '上月', asOf: ff.last.date.slice(0, 7), source: 'FRED FEDFUNDS' },
@@ -130,7 +133,7 @@ try {
 
 const feed = {
   updatedAt: new Date().toISOString().slice(0, 10),
-  series: { y10: { start: y10.start, values: y10.values }, y2: { start: y2.start, values: y2.values }, ff: { start: ff.start, values: ff.values } },
+  series: { y10: { start: y10.start, values: y10.values }, y2: { start: y2.start, values: y2.values }, ff: { start: ff.start, values: ff.values }, ...(y20 ? { y20: { start: y20.start, values: y20.values } } : {}) },
   quotes,
   fedwatch: manual.fedwatch,
   macro: { ...manual.macro, ...(await autoMacro().catch((e) => (console.warn(String(e), '— using manual macro'), {}))) },
