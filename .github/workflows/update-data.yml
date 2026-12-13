@@ -1,16 +1,19 @@
 # Rebuilds data/feed.json every weekday after US data releases and commits it.
-# Needs the repository secret FRED_API_KEY. The app reads
+# Needs the repository secret FRED_API_KEY (and MASSIVE_API_KEY for S&P 500 quotes). The app reads
 # https://raw.githubusercontent.com/lkc-studio/rate-data/main/data/feed.json
 name: update-data
 on:
   schedule:
     - cron: '17 22 * * 1-5'   # 22:17 UTC = 06:17 Hong Kong, after the US close
+    - cron: '37 7 * * 1-6'    # 07:37 UTC = 15:37 Taipei, after the Taiwan close (and after midnight New York for US stocks)
   workflow_dispatch:
   push:                        # also runs when manual data or this workflow changes
     branches: [main]
     paths:
       - 'data/manual.json'
+      - 'data/tw50.json'
       - 'scripts/update-data.mjs'
+      - 'scripts/update-stocks.mjs'
       - '.github/workflows/update-data.yml'
 permissions:
   contents: write
@@ -25,9 +28,14 @@ jobs:
       - run: node scripts/update-data.mjs
         env:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+      - name: Index constituent quotes (Taiwan 50, S&P 500)
+        run: node scripts/update-stocks.mjs
+        continue-on-error: true
+        env:
+          MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
       - run: |
           git config user.name "data-bot"
           git config user.email "data-bot@users.noreply.github.com"
-          git add data/feed.json
+          git add data/feed.json data/stocks.json
           git diff --cached --quiet || git commit -m "data: daily update"
           git push
