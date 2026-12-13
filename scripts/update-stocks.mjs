@@ -210,6 +210,14 @@ async function writeAll(name, data) {
   console.log(name, data.rows.length, data.asOf);
 }
 
+/** Top 100 crypto assets by market cap from CoinGecko's keyless public API (one call; attribution required). */
+async function crypto() {
+  const j = await getJson('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=100&page=1&price_change_percentage=24h');
+  const rows = j.map((c) => [c.symbol.toUpperCase(), c.name, c.current_price, c.price_change_percentage_24h, c.market_cap, c.total_volume, c.id, c.market_cap_rank]);
+  if (rows.length < 50) throw new Error(`crypto: only ${rows.length} rows`);
+  return { asOf: new Date().toISOString(), currency: 'USD', source: 'CoinGecko', columns: ['symbol', 'name', 'price', 'change24h', 'marketCap', 'volume', 'id', 'rank'], rows };
+}
+
 let out = { indexes: {} };
 try {
   out = JSON.parse(await readFile(OUT, 'utf8'));
@@ -220,6 +228,11 @@ try {
   console.log('Taiwan 50:', out.indexes.tw50.rows.length, out.indexes.tw50.asOf);
 } catch (e) {
   console.warn(String(e), '— keeping previous Taiwan 50');
+}
+try {
+  await writeAll('crypto', await crypto());
+} catch (e) {
+  console.warn(String(e), '— keeping previous crypto');
 }
 try {
   await writeAll('tw_all', await taiwanAll());

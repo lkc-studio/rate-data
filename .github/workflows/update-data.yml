@@ -28,7 +28,7 @@ jobs:
       - run: node scripts/update-data.mjs
         env:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
-      - name: Index constituent quotes (Taiwan 50, S&P 500)
+      - name: Stock and crypto quotes (Taiwan, US, CoinGecko)
         run: node scripts/update-stocks.mjs
         continue-on-error: true
         env:
@@ -36,6 +36,6 @@ jobs:
       - run: |
           git config user.name "data-bot"
           git config user.email "data-bot@users.noreply.github.com"
-          git add data/feed.json data/stocks.json data/tw_all.json data/us_all.json data/us_names.json
+          git add data/feed.json data/stocks.json data/tw_all.json data/us_all.json data/us_names.json data/crypto.json
           git diff --cached --quiet || git commit -m "data: daily update"
           git push
