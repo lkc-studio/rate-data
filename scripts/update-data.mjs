@@ -33,7 +33,7 @@ async function monthly(id) {
 
 async function latestDaily(id) {
   const obs = await fred(id, { sort_order: 'desc', limit: '30' });
-  return { now: obs[0], prev: obs.find((o) => o.date.slice(0, 7) !== obs[0].date.slice(0, 7)) ?? obs[obs.length - 1] };
+  return { now: obs[0], prev: obs[1] ?? obs[0] }; // daily change vs the previous trading day
 }
 
 async function hibor() {
@@ -54,9 +54,9 @@ const [y10, y2, ff, d10, d2] = await Promise.all([monthly('GS10'), monthly('GS2'
 const manual = JSON.parse(await readFile(new URL('../data/manual.json', import.meta.url), 'utf8'));
 
 const quotes = {
-  ust10: { value: d10.now.value, prev: d10.prev.value, prevLabel: '上月', asOf: d10.now.date, source: 'FRED DGS10' },
-  ust2: { value: d2.now.value, prev: d2.prev.value, prevLabel: '上月', asOf: d2.now.date, source: 'FRED DGS2' },
-  curve: { value: +(d10.now.value - d2.now.value).toFixed(2), prev: +(d10.prev.value - d2.prev.value).toFixed(2), prevLabel: '上月', asOf: d10.now.date, source: '由 DGS10、DGS2 計算' },
+  ust10: { value: d10.now.value, prev: d10.prev.value, prevLabel: '前一日', asOf: d10.now.date, source: 'FRED DGS10' },
+  ust2: { value: d2.now.value, prev: d2.prev.value, prevLabel: '前一日', asOf: d2.now.date, source: 'FRED DGS2' },
+  curve: { value: +(d10.now.value - d2.now.value).toFixed(2), prev: +(d10.prev.value - d2.prev.value).toFixed(2), prevLabel: '前一日', asOf: d10.now.date, source: '由 DGS10、DGS2 計算' },
   effr: { value: ff.last.value, prev: ff.values[ff.values.length - 2], prevLabel: '上月', asOf: ff.last.date.slice(0, 7), source: 'FRED FEDFUNDS' },
   ...manual.quotes,
 };
