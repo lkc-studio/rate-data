@@ -61,7 +61,15 @@ async function taiwanAll() {
       rows.push([code, pick(r, 'CompanyName', 'Name', 'CompanyAbbreviation') ?? '', num(pick(r, 'Open', 'OpeningPrice')), close, change !== null ? +(close - change).toFixed(2) : null, num(pick(r, 'TradingShares', 'TradeVolume', 'Volume')), 'TPEx']);
     }
   } catch (e) {
-    console.warn(String(e), '— Taiwan OTC (TPEx) skipped');
+    // Keep yesterday's OTC rows rather than dropping two thirds of the Taiwan list.
+    try {
+      const old = JSON.parse(await readFile(new URL('../data/tw_all.json', import.meta.url), 'utf8'));
+      const kept = old.rows.filter((r) => r[6] === 'TPEx');
+      rows.push(...kept);
+      console.warn(String(e), `— Taiwan OTC (TPEx) failed, kept ${kept.length} previous rows`);
+    } catch {
+      console.warn(String(e), '— Taiwan OTC (TPEx) skipped');
+    }
   }
   if (rows.length < 500) throw new Error(`Taiwan all: only ${rows.length} rows`);
   return { asOf, currency: 'TWD', source: 'TWSE OpenAPI STOCK_DAY_ALL + TPEx OpenAPI', columns: ['code', 'name', 'open', 'close', 'prev', 'volume', 'board'], rows };
@@ -191,7 +199,7 @@ async function usAll(key) {
   const rows = [];
   for (const [code, b] of last.bars) {
     const n = names?.[code];
-    if (names && !n) continue; // skip warrants, rights, units and other non-stock tickers
+    if (names && (!n || !['CS', 'ETF', 'ADRC'].includes(n[1]))) continue; // stocks, ETFs and ADRs only
     rows.push([code, n?.[0] ?? '', b.o, b.c, prev?.bars.get(code)?.c ?? null, Math.round(b.v), n?.[1] ?? '']);
   }
   return { asOf: last.iso, currency: 'USD', source: 'Massive grouped daily bars and ticker reference', columns: ['code', 'name', 'open', 'close', 'prev', 'volume', 'type'], rows };
