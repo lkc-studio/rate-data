@@ -36,6 +36,9 @@ const pick = (r, ...keys) => {
   return undefined;
 };
 
+/** Stocks (4 digits) and ETFs (00…); warrants and other 6-digit derivatives are left out. */
+const twKeep = (code) => /^\d{4}[A-Z]?$/.test(code) || /^00\d{2,4}[A-Z]?$/.test(code);
+
 /** Every listed (TWSE) and OTC (TPEx) stock and ETF, for the watchlist search. */
 async function taiwanAll() {
   const rows = [];
@@ -43,7 +46,7 @@ async function taiwanAll() {
   for (const r of await twseAll()) {
     const close = num(r.ClosingPrice);
     const change = num(r.Change);
-    if (close === null) continue;
+    if (close === null || !twKeep(r.Code)) continue;
     asOf = rocDate(r.Date);
     rows.push([r.Code, r.Name, num(r.OpeningPrice), close, change !== null ? +(close - change).toFixed(2) : null, num(r.TradeVolume), 'TWSE']);
   }
@@ -54,7 +57,7 @@ async function taiwanAll() {
       const code = pick(r, 'SecuritiesCompanyCode', 'Code', 'CompanyCode');
       const close = num(pick(r, 'Close', 'ClosingPrice'));
       const change = num(pick(r, 'Change', 'PriceChange'));
-      if (!code || close === null) continue;
+      if (!code || close === null || !twKeep(code)) continue;
       rows.push([code, pick(r, 'CompanyName', 'Name', 'CompanyAbbreviation') ?? '', num(pick(r, 'Open', 'OpeningPrice')), close, change !== null ? +(close - change).toFixed(2) : null, num(pick(r, 'TradingShares', 'TradeVolume', 'Volume')), 'TPEx']);
     }
   } catch (e) {
@@ -170,7 +173,7 @@ async function usNames(key) {
   for (let page = 0; url && page < 20; page++) {
     await sleep(13_000); // stay under 5 calls a minute after the price calls
     const j = await getJson(url);
-    for (const t of j.results ?? []) if (['CS', 'ETF', 'ADRC', 'PFD', 'ETN'].includes(t.type)) names[t.ticker] = [t.name, t.type];
+    for (const t of j.results ?? []) if (['CS', 'ETF', 'ADRC'].includes(t.type)) names[t.ticker] = [t.name, t.type];
     url = j.next_url ? `${j.next_url}&apiKey=${key}` : null;
   }
   if (Object.keys(names).length < 3000) throw new Error(`US names: only ${Object.keys(names).length}`);
@@ -189,7 +192,7 @@ async function usAll(key) {
   for (const [code, b] of last.bars) {
     const n = names?.[code];
     if (names && !n) continue; // skip warrants, rights, units and other non-stock tickers
-    rows.push([code, n?.[0] ?? '', b.o, b.c, prev?.bars.get(code)?.c ?? null, b.v, n?.[1] ?? '']);
+    rows.push([code, n?.[0] ?? '', b.o, b.c, prev?.bars.get(code)?.c ?? null, Math.round(b.v), n?.[1] ?? '']);
   }
   return { asOf: last.iso, currency: 'USD', source: 'Massive grouped daily bars and ticker reference', columns: ['code', 'name', 'open', 'close', 'prev', 'volume', 'type'], rows };
 }
