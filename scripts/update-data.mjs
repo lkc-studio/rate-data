@@ -50,7 +50,45 @@ async function hibor() {
   };
 }
 
+/** Latest spot gold and silver in US$ per ounce from gold-api.com (free, no key). */
+async function metal(symbol) {
+  const res = await fetch(`https://api.gold-api.com/price/${symbol}`);
+  if (!res.ok) throw new Error(`gold-api ${symbol}: ${res.status}`);
+  const j = await res.json();
+  if (!(j.price > 0)) throw new Error(`gold-api ${symbol}: no price`);
+  return { value: +j.price.toFixed(2), asOf: String(j.updatedAt).slice(0, 10) };
+}
+
+/** Previous run's feed, to give spot metals a day-on-day change (the API has no previous close). */
+async function previousFeed() {
+  try {
+    return JSON.parse(await readFile(new URL('../data/feed.json', import.meta.url), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** Spot quote with change against the last run on an earlier date. */
+function withPrev(id, now, old) {
+  const w = old?.quotes?.[id];
+  const was = w && String(w.source ?? '').startsWith('gold-api') ? w : undefined; // ignore old hand-entered values
+  let prev;
+  if (was && was.asOf && was.asOf < now.asOf) prev = was.value; // new day: yesterday's value becomes prev
+  else if (was && was.asOf === now.asOf) prev = was.prev; // same day re-run: keep the earlier prev
+  return { ...now, prev, prevLabel: '前一日', source: 'gold-api.com 現貨' };
+}
+
 const [y10, y2, ff, d10, d2] = await Promise.all([monthly('GS10'), monthly('GS2'), monthly('FEDFUNDS'), latestDaily('DGS10'), latestDaily('DGS2')]);
+const old = await previousFeed();
+const stocks = {};
+for (const [id, series, name] of [['spx', 'SP500', 'FRED SP500'], ['ndq', 'NASDAQCOM', 'FRED NASDAQCOM'], ['dji', 'DJIA', 'FRED DJIA'], ['vix', 'VIXCLS', 'FRED VIXCLS']]) {
+  try {
+    const d = await latestDaily(series);
+    stocks[id] = { value: d.now.value, prev: d.prev.value, prevLabel: '前一日', asOf: d.now.date, source: name };
+  } catch (e) {
+    console.warn(String(e), `— skipping ${id}`);
+  }
+}
 const manual = JSON.parse(await readFile(new URL('../data/manual.json', import.meta.url), 'utf8'));
 
 const quotes = {
@@ -60,10 +98,19 @@ const quotes = {
   effr: { value: ff.last.value, prev: ff.values[ff.values.length - 2], prevLabel: '上月', asOf: ff.last.date.slice(0, 7), source: 'FRED FEDFUNDS' },
   ...manual.quotes,
 };
+Object.assign(quotes, stocks);
+for (const [id, sym] of [['gold', 'XAU'], ['silver', 'XAG']]) {
+  try {
+    quotes[id] = withPrev(id, await metal(sym), old);
+  } catch (e) {
+    console.warn(String(e), `— keeping ${quotes[id] ? 'manual' : 'no'} ${id}`);
+  }
+}
 try {
   Object.assign(quotes, await hibor());
 } catch (e) {
-  console.warn(String(e), '— keeping manual HIBOR');
+  console.warn(String(e), '— keeping last HIBOR');
+  for (const id of ['hibor1m', 'hiborON']) if (old?.quotes?.[id]) quotes[id] = old.quotes[id];
 }
 
 const feed = {

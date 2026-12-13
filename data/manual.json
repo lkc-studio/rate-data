@@ -1,22 +1,68 @@
 {
-  "_note": "Values with no free official API. Update by hand (or from your own licensed feed) and the daily job will publish them.",
+  "_note": "Values with no free official API. Update by hand (or from your own licensed feed) and the daily job will publish them. Gold and silver now come from gold-api.com; stock indices from FRED.",
   "quotes": {
-    "fftarget": { "value": 4.25, "prev": 4.0, "prevLabel": "議息前", "asOf": "2026-12-09", "source": "聯儲局" },
-    "hkbase": { "value": 4.5, "prev": 4.25, "prevLabel": "調整前", "asOf": "2026-12-10", "source": "金管局" },
-    "hsbcP": { "value": 5.125, "prev": 5.0, "prevLabel": "調整前", "asOf": "2026-12-11", "source": "匯豐" },
-    "gold": { "value": 3728.74, "prev": 3979.29, "prevLabel": "1 個月前", "asOf": "2026-12-11", "source": "Yahoo Finance" },
-    "dxy": { "value": 104.75, "asOf": "2026-12-09", "source": "FXStreet" }
+    "fftarget": {
+      "value": 4.25,
+      "prev": 4.0,
+      "prevLabel": "議息前",
+      "asOf": "2026-12-09",
+      "source": "聯儲局"
+    },
+    "hkbase": {
+      "value": 4.5,
+      "prev": 4.25,
+      "prevLabel": "調整前",
+      "asOf": "2026-12-10",
+      "source": "金管局"
+    },
+    "hsbcP": {
+      "value": 5.125,
+      "prev": 5.0,
+      "prevLabel": "調整前",
+      "asOf": "2026-12-11",
+      "source": "匯豐"
+    },
+    "dxy": {
+      "value": 104.75,
+      "asOf": "2026-12-09",
+      "source": "FXStreet"
+    }
   },
   "fedwatch": {
     "jan": [
-      { "label": "維持 4.00–4.25%", "move": 0, "p": 24.2 },
-      { "label": "加 0.25 厘 → 4.25–4.50%", "move": 0.25, "p": 75.8 }
+      {
+        "label": "維持 4.00–4.25%",
+        "move": 0,
+        "p": 24.2
+      },
+      {
+        "label": "加 0.25 厘 → 4.25–4.50%",
+        "move": 0.25,
+        "p": 75.8
+      }
     ],
     "mar": [
-      { "label": "累計不變", "move": 0, "p": 6.9 },
-      { "label": "累計加 0.25 厘", "move": 0.25, "p": 38.8 },
-      { "label": "累計加 0.50 厘", "move": 0.5, "p": 54.3 }
+      {
+        "label": "累計不變",
+        "move": 0,
+        "p": 6.9
+      },
+      {
+        "label": "累計加 0.25 厘",
+        "move": 0.25,
+        "p": 38.8
+      },
+      {
+        "label": "累計加 0.50 厘",
+        "move": 0.5,
+        "p": 54.3
+      }
     ]
   },
-  "macro": { "corePce": 3.3, "corePceMonth": "2026-10", "unemployment": 4.0, "unemploymentMonth": "2026-11" }
+  "macro": {
+    "corePce": 3.3,
+    "corePceMonth": "2026-10",
+    "unemployment": 4.0,
+    "unemploymentMonth": "2026-11"
+  }
 }
