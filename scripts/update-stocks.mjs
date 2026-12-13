@@ -131,7 +131,7 @@ if (process.env.MASSIVE_API_KEY) {
   } catch (e) {
     console.warn(String(e), '— keeping previous S&P 500');
   }
-} else console.warn('MASSIVE_API_KEY not set — skipping S&P 500');
+} else console.warn('MASSIVE_API_KEY not set — skipping S&P 500 (add it under Settings → Secrets → Actions)');
 
 out.updatedAt = new Date().toISOString();
 await writeFile(OUT, JSON.stringify(out));
