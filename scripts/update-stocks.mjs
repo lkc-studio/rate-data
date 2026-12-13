@@ -27,6 +27,43 @@ async function getJson(url, init) {
 /** "1151211" (ROC year 115) → "2026-12-11". */
 const rocDate = (s) => `${Number(s.slice(0, 3)) + 1911}-${s.slice(3, 5)}-${s.slice(5, 7)}`;
 
+let twseCache = null;
+const twseAll = async () => (twseCache ??= await getJson('https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL'));
+
+/** First present field among several possible names (the TPEx API has used different names over time). */
+const pick = (r, ...keys) => {
+  for (const k of keys) if (r[k] !== undefined && r[k] !== '') return r[k];
+  return undefined;
+};
+
+/** Every listed (TWSE) and OTC (TPEx) stock and ETF, for the watchlist search. */
+async function taiwanAll() {
+  const rows = [];
+  let asOf = '';
+  for (const r of await twseAll()) {
+    const close = num(r.ClosingPrice);
+    const change = num(r.Change);
+    if (close === null) continue;
+    asOf = rocDate(r.Date);
+    rows.push([r.Code, r.Name, num(r.OpeningPrice), close, change !== null ? +(close - change).toFixed(2) : null, num(r.TradeVolume), 'TWSE']);
+  }
+  try {
+    const otc = await getJson('https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes');
+    if (otc.length) console.log('TPEx fields:', Object.keys(otc[0]).join(', '));
+    for (const r of otc) {
+      const code = pick(r, 'SecuritiesCompanyCode', 'Code', 'CompanyCode');
+      const close = num(pick(r, 'Close', 'ClosingPrice'));
+      const change = num(pick(r, 'Change', 'PriceChange'));
+      if (!code || close === null) continue;
+      rows.push([code, pick(r, 'CompanyName', 'Name', 'CompanyAbbreviation') ?? '', num(pick(r, 'Open', 'OpeningPrice')), close, change !== null ? +(close - change).toFixed(2) : null, num(pick(r, 'TradingShares', 'TradeVolume', 'Volume')), 'TPEx']);
+    }
+  } catch (e) {
+    console.warn(String(e), '— Taiwan OTC (TPEx) skipped');
+  }
+  if (rows.length < 500) throw new Error(`Taiwan all: only ${rows.length} rows`);
+  return { asOf, currency: 'TWD', source: 'TWSE OpenAPI STOCK_DAY_ALL + TPEx OpenAPI', columns: ['code', 'name', 'open', 'close', 'prev', 'volume', 'board'], rows };
+}
+
 async function taiwan50() {
   const cfg = JSON.parse(await readFile(new URL('../data/tw50.json', import.meta.url), 'utf8'));
   let members = cfg.members;
@@ -34,7 +71,7 @@ async function taiwan50() {
   if (cfg.pending && today >= cfg.pending.from) {
     members = members.filter((m) => !cfg.pending.remove.includes(m.code)).concat(cfg.pending.add);
   }
-  const all = await getJson('https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL');
+  const all = await twseAll();
   const byCode = new Map(all.map((r) => [r.Code, r]));
   const rows = [];
   let asOf = '';
@@ -75,13 +112,10 @@ function csvLine(line) {
   return out;
 }
 
-async function sp500(key) {
-  const res = await fetch('https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv');
-  if (!res.ok) throw new Error(`S&P 500 list: HTTP ${res.status}`);
-  const [head, ...lines] = (await res.text()).trim().split('\n');
-  const cols = csvLine(head);
-  const members = lines.map(csvLine).map((r) => ({ code: r[cols.indexOf('Symbol')], name: r[cols.indexOf('Security')], sector: r[cols.indexOf('GICS Sector')] }));
-
+/** Last two trading days of grouped daily bars for every US ticker. */
+let usDaysCache = null;
+async function usDays(key) {
+  if (usDaysCache) return usDaysCache;
   // Walk back from yesterday until two trading days with data are found (weekends and holidays return no rows).
   const days = [];
   const d = new Date();
@@ -101,8 +135,18 @@ async function sp500(key) {
       });
     if (j?.results?.length) days.push({ iso, bars: new Map(j.results.map((b) => [b.T, b])) });
   }
-  if (!days.length) throw new Error('S&P 500: no trading day found');
-  const [last, prev] = days;
+  if (!days.length) throw new Error('US: no trading day found');
+  return (usDaysCache = days);
+}
+
+async function sp500(key) {
+  const res = await fetch('https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv');
+  if (!res.ok) throw new Error(`S&P 500 list: HTTP ${res.status}`);
+  const [head, ...lines] = (await res.text()).trim().split('\n');
+  const cols = csvLine(head);
+  const members = lines.map(csvLine).map((r) => ({ code: r[cols.indexOf('Symbol')], name: r[cols.indexOf('Security')], sector: r[cols.indexOf('GICS Sector')] }));
+
+  const [last, prev] = await usDays(key);
   const rows = [];
   for (const m of members) {
     const b = last.bars.get(m.code);
@@ -111,6 +155,48 @@ async function sp500(key) {
   }
   if (rows.length < 400) throw new Error(`S&P 500: only ${rows.length} rows matched`);
   return { asOf: last.iso, currency: 'USD', source: 'Massive grouped daily bars; list: datasets/s-and-p-500-companies', rows };
+}
+
+/** Names and types of active US stocks and ETFs, refreshed weekly (paged reference API, 5 calls a minute). */
+async function usNames(key) {
+  const file = new URL('../data/us_names.json', import.meta.url);
+  let cached = null;
+  try {
+    cached = JSON.parse(await readFile(file, 'utf8'));
+  } catch {}
+  if (cached && Date.now() - Date.parse(cached.updatedAt) < 7 * 86_400_000) return cached.names;
+  const names = {};
+  let url = `https://api.massive.com/v3/reference/tickers?market=stocks&active=true&limit=1000&apiKey=${key}`;
+  for (let page = 0; url && page < 20; page++) {
+    await sleep(13_000); // stay under 5 calls a minute after the price calls
+    const j = await getJson(url);
+    for (const t of j.results ?? []) if (['CS', 'ETF', 'ADRC', 'PFD', 'ETN'].includes(t.type)) names[t.ticker] = [t.name, t.type];
+    url = j.next_url ? `${j.next_url}&apiKey=${key}` : null;
+  }
+  if (Object.keys(names).length < 3000) throw new Error(`US names: only ${Object.keys(names).length}`);
+  await writeFile(file, JSON.stringify({ updatedAt: new Date().toISOString(), names }));
+  return names;
+}
+
+/** Every US stock and ETF with a name, for the watchlist search. */
+async function usAll(key) {
+  const [last, prev] = await usDays(key);
+  const names = await usNames(key).catch((e) => {
+    console.warn(String(e), '— US names unavailable');
+    return null;
+  });
+  const rows = [];
+  for (const [code, b] of last.bars) {
+    const n = names?.[code];
+    if (names && !n) continue; // skip warrants, rights, units and other non-stock tickers
+    rows.push([code, n?.[0] ?? '', b.o, b.c, prev?.bars.get(code)?.c ?? null, b.v, n?.[1] ?? '']);
+  }
+  return { asOf: last.iso, currency: 'USD', source: 'Massive grouped daily bars and ticker reference', columns: ['code', 'name', 'open', 'close', 'prev', 'volume', 'type'], rows };
+}
+
+async function writeAll(name, data) {
+  await writeFile(new URL(`../data/${name}.json`, import.meta.url), JSON.stringify(data));
+  console.log(name, data.rows.length, data.asOf);
 }
 
 let out = { indexes: {} };
@@ -124,12 +210,22 @@ try {
 } catch (e) {
   console.warn(String(e), '— keeping previous Taiwan 50');
 }
+try {
+  await writeAll('tw_all', await taiwanAll());
+} catch (e) {
+  console.warn(String(e), '— keeping previous tw_all');
+}
 if (process.env.MASSIVE_API_KEY) {
   try {
     out.indexes.sp500 = await sp500(process.env.MASSIVE_API_KEY);
     console.log('S&P 500:', out.indexes.sp500.rows.length, out.indexes.sp500.asOf);
   } catch (e) {
     console.warn(String(e), '— keeping previous S&P 500');
+  }
+  try {
+    await writeAll('us_all', await usAll(process.env.MASSIVE_API_KEY));
+  } catch (e) {
+    console.warn(String(e), '— keeping previous us_all');
   }
 } else console.warn('MASSIVE_API_KEY not set — skipping S&P 500 (add it under Settings → Secrets → Actions)');
 
