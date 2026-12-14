@@ -14,11 +14,9 @@ const FEEDS = {
     ['中央社', 'https://feeds.feedburner.com/rsscna/finance'],
   ],
   HK: [['香港電台', 'https://rthk.hk/rthk/news/rss/c_expressnews_cfinance.xml']],
-  // Property news for Hong Kong and Taiwan via Google News search feeds; '*' takes each item's own publisher.
-  RE: [
-    ['*', `https://news.google.com/rss/search?q=${encodeURIComponent('香港 樓市 OR 樓價 OR 新盤 OR 二手樓')}&hl=zh-HK&gl=HK&ceid=HK:zh-Hant`],
-    ['*', `https://news.google.com/rss/search?q=${encodeURIComponent('房市 OR 房價 OR 建案 OR 打房')}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`],
-  ],
+  // Property news via Google News search feeds; '*' takes each item's own publisher.
+  HKRE: [['*', `https://news.google.com/rss/search?q=${encodeURIComponent('樓市 OR 新盤 OR 二手樓 OR 樓價 OR 按揭 when:7d')}&hl=zh-HK&gl=HK&ceid=HK:zh-Hant`]],
+  TWRE: [['*', `https://news.google.com/rss/search?q=${encodeURIComponent('房市 OR 房貸 OR 預售屋 OR 建商 OR 打房 when:7d -國旅 -觀光')}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`]],
 };
 const PER_MARKET = 40;
 const OUT = new URL('../data/news.json', import.meta.url);
@@ -52,6 +50,7 @@ async function feed(source, url) {
     let link = tag(b, 'link') || tag(b, 'guid');
     const when = Date.parse(tag(b, 'pubDate') || tag(b, 'dc:date'));
     if (!title || !/^https?:\/\//.test(link)) continue;
+    if (source === '*' && /國旅|觀光|旅宿|飯店|酒店房價/.test(title)) continue; // hotel 'room prices', not property
     link = link.replace(/^http:/, 'https:');
     out.push({ t: title, u: link, s: pub || 'Google News', at: Number.isFinite(when) ? new Date(when).toISOString() : null });
   }
