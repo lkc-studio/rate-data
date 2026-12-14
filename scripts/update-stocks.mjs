@@ -36,6 +36,7 @@ const taipeiToday = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(
  * OpenAPI file, which is only refreshed later in the afternoon.
  */
 let twseCache = null;
+let taiex = null;
 async function twseAll() {
   if (twseCache) return twseCache;
   const d = taipeiToday();
@@ -56,7 +57,14 @@ async function twseAll() {
           Bid: num(r[ix['最後揭示買價']]), Ask: num(r[ix['最後揭示賣價']]),
         };
       });
-      console.log('TWSE from MI_INDEX', d, twseCache.length);
+      // TAIEX close from the same report (first price-index table).
+      const ixt = (j.tables ?? []).find((x) => (x.title ?? '').includes('價格指數(臺灣證券交易所)'));
+      const row = ixt?.data?.find((r) => String(r[0]).includes('發行量加權股價指數'));
+      if (row) {
+        const sign = /-/.test(String(row[2]).replace(/<[^>]*>/g, '').replace(/color:\s*\w+/g, '')) ? -1 : 1;
+        taiex = { value: num(row[1]), change: num(row[3]) === null ? null : sign * num(row[3]), pct: num(row[4]), asOf: d, source: 'TWSE MI_INDEX' };
+      }
+      console.log('TWSE from MI_INDEX', d, twseCache.length, 'TAIEX', taiex?.value);
       return twseCache;
     }
     console.log('MI_INDEX not out yet for', d, j.stat);
@@ -442,5 +450,6 @@ else if (process.env.MASSIVE_API_KEY) {
   }
 } else console.warn('MASSIVE_API_KEY not set — skipping S&P 500 (add it under Settings → Secrets → Actions)');
 
+if (taiex?.value) out.taiex = taiex;
 out.updatedAt = new Date().toISOString();
 await writeFile(OUT, JSON.stringify(out));
