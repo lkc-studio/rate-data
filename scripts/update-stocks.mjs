@@ -27,8 +27,82 @@ async function getJson(url, init) {
 /** "1151211" (ROC year 115) → "2026-12-11". */
 const rocDate = (s) => `${Number(s.slice(0, 3)) + 1911}-${s.slice(3, 5)}-${s.slice(5, 7)}`;
 
+const UA = { headers: { 'user-agent': 'Mozilla/5.0 (rate-data updater)', accept: 'application/json' } };
+const taipeiToday = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+
+/**
+ * Every listed (TWSE) quote, normalised. Prefers the exchange website's closing report (MI_INDEX),
+ * which is out soon after the 13:30 close and includes the last bid and ask; falls back to the
+ * OpenAPI file, which is only refreshed later in the afternoon.
+ */
 let twseCache = null;
-const twseAll = async () => (twseCache ??= await getJson('https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL'));
+async function twseAll() {
+  if (twseCache) return twseCache;
+  const d = taipeiToday();
+  try {
+    const j = await getJson(`https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=${d.replace(/-/g, '')}&type=ALLBUT0999&response=json`, UA);
+    const t = (j.tables ?? []).find((x) => (x.title ?? '').includes('每日收盤行情'));
+    if (j.stat === 'OK' && t?.data?.length) {
+      const f = (name) => t.fields.findIndex((x) => x.replace(/\s/g, '') === name);
+      const ix = Object.fromEntries(['證券代號', '證券名稱', '成交股數', '開盤價', '最高價', '最低價', '收盤價', '漲跌(+/-)', '漲跌價差', '最後揭示買價', '最後揭示賣價'].map((k) => [k, f(k)]));
+      if (Object.values(ix).some((i) => i < 0)) throw new Error('MI_INDEX fields changed');
+      twseCache = t.data.map((r) => {
+        const sign = /-/.test(String(r[ix['漲跌(+/-)']]).replace(/<[^>]*>/g, '').replace(/color:\s*\w+/g, '')) ? -1 : 1;
+        const diff = num(r[ix['漲跌價差']]);
+        return {
+          Code: String(r[ix['證券代號']]).trim(), Name: String(r[ix['證券名稱']]).trim(), Date: d,
+          Open: num(r[ix['開盤價']]), High: num(r[ix['最高價']]), Low: num(r[ix['最低價']]), Close: num(r[ix['收盤價']]),
+          Change: diff === null ? null : sign * diff, Volume: num(r[ix['成交股數']]),
+          Bid: num(r[ix['最後揭示買價']]), Ask: num(r[ix['最後揭示賣價']]),
+        };
+      });
+      console.log('TWSE from MI_INDEX', d, twseCache.length);
+      return twseCache;
+    }
+    console.log('MI_INDEX not out yet for', d, j.stat);
+  } catch (e) {
+    console.warn('MI_INDEX:', String(e));
+  }
+  const all = await getJson('https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL');
+  twseCache = all.map((r) => ({
+    Code: r.Code, Name: r.Name, Date: rocDate(r.Date), Open: num(r.OpeningPrice), High: num(r.HighestPrice), Low: num(r.LowestPrice),
+    Close: num(r.ClosingPrice), Change: num(r.Change), Volume: num(r.TradeVolume), Bid: null, Ask: null,
+  }));
+  console.log('TWSE from OpenAPI', twseCache[0]?.Date, twseCache.length);
+  return twseCache;
+}
+
+/** Every OTC (TPEx) quote, normalised: website closing report first (today, with bid/ask), then the OpenAPI file. */
+async function tpexAll() {
+  const d = taipeiToday();
+  try {
+    const j = await getJson(`https://www.tpex.org.tw/www/zh-tw/afterTrading/otc?date=${d.replace(/-/g, '/')}&type=EW&response=json`, UA);
+    const t = (j.tables ?? [])[0];
+    if (t?.data?.length && String(j.date) === d.replace(/-/g, '')) {
+      const f = (name) => t.fields.findIndex((x) => x.replace(/<br>.*$/, '').replace(/\s/g, '') === name);
+      const ix = Object.fromEntries(['代號', '名稱', '收盤', '漲跌', '開盤', '最高', '最低', '成交股數', '最後買價', '最後賣價'].map((k) => [k, f(k)]));
+      if (Object.values(ix).some((i) => i < 0)) throw new Error('TPEx fields changed: ' + t.fields.join('|'));
+      const rows = t.data.map((r) => ({
+        Code: String(r[ix['代號']]).trim(), Name: String(r[ix['名稱']]).trim(), Date: d,
+        Open: num(r[ix['開盤']]), High: num(r[ix['最高']]), Low: num(r[ix['最低']]), Close: num(r[ix['收盤']]),
+        Change: num(String(r[ix['漲跌']]).replace(/^\+/, '')), Volume: num(r[ix['成交股數']]),
+        Bid: num(r[ix['最後買價']]), Ask: num(r[ix['最後賣價']]),
+      }));
+      console.log('TPEx from website', d, rows.length);
+      return rows;
+    }
+    console.log('TPEx website not out yet for', d);
+  } catch (e) {
+    console.warn('TPEx website:', String(e));
+  }
+  const otc = await getJson('https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes');
+  return otc.map((r) => ({
+    Code: pick(r, 'SecuritiesCompanyCode', 'Code', 'CompanyCode'), Name: pick(r, 'CompanyName', 'Name', 'CompanyAbbreviation') ?? '', Date: rocDate(r.Date),
+    Open: num(pick(r, 'Open', 'OpeningPrice')), High: num(r.High), Low: num(r.Low), Close: num(pick(r, 'Close', 'ClosingPrice')),
+    Change: num(pick(r, 'Change', 'PriceChange')), Volume: num(pick(r, 'TradingShares', 'TradeVolume', 'Volume')),
+    Bid: num(r.LatestBidPrice), Ask: num(pick(r, 'LatesAskPrice', 'LatestAskPrice')),
+  }));
+}
 
 /** First present field among several possible names (the TPEx API has used different names over time). */
 const pick = (r, ...keys) => {
@@ -43,23 +117,16 @@ const twKeep = (code) => /^\d{4}[A-Z]?$/.test(code) || /^00\d{2,4}[A-Z]?$/.test(
 async function taiwanAll() {
   const rows = [];
   let asOf = '';
+  const row = (r, board) => {
+    if (r.Close === null || !r.Code || !twKeep(r.Code)) return;
+    rows.push([r.Code, r.Name, r.Open, r.Close, r.Change !== null ? +(r.Close - r.Change).toFixed(2) : null, r.Volume, board, r.Bid, r.Ask]);
+  };
   for (const r of await twseAll()) {
-    const close = num(r.ClosingPrice);
-    const change = num(r.Change);
-    if (close === null || !twKeep(r.Code)) continue;
-    asOf = rocDate(r.Date);
-    rows.push([r.Code, r.Name, num(r.OpeningPrice), close, change !== null ? +(close - change).toFixed(2) : null, num(r.TradeVolume), 'TWSE']);
+    row(r, 'TWSE');
+    asOf = r.Date;
   }
   try {
-    const otc = await getJson('https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes');
-    if (otc.length) console.log('TPEx fields:', Object.keys(otc[0]).join(', '));
-    for (const r of otc) {
-      const code = pick(r, 'SecuritiesCompanyCode', 'Code', 'CompanyCode');
-      const close = num(pick(r, 'Close', 'ClosingPrice'));
-      const change = num(pick(r, 'Change', 'PriceChange'));
-      if (!code || close === null || !twKeep(code)) continue;
-      rows.push([code, pick(r, 'CompanyName', 'Name', 'CompanyAbbreviation') ?? '', num(pick(r, 'Open', 'OpeningPrice')), close, change !== null ? +(close - change).toFixed(2) : null, num(pick(r, 'TradingShares', 'TradeVolume', 'Volume')), 'TPEx']);
-    }
+    for (const r of await tpexAll()) row(r, 'TPEx');
   } catch (e) {
     // Keep yesterday's OTC rows rather than dropping two thirds of the Taiwan list.
     try {
@@ -72,7 +139,7 @@ async function taiwanAll() {
     }
   }
   if (rows.length < 500) throw new Error(`Taiwan all: only ${rows.length} rows`);
-  return { asOf, currency: 'TWD', source: 'TWSE OpenAPI STOCK_DAY_ALL + TPEx OpenAPI', columns: ['code', 'name', 'open', 'close', 'prev', 'volume', 'board'], rows };
+  return { asOf, currency: 'TWD', source: 'TWSE and TPEx daily closing reports (OpenAPI as fallback)', columns: ['code', 'name', 'open', 'close', 'prev', 'volume', 'board', 'bid', 'ask'], rows };
 }
 
 async function taiwan50() {
@@ -89,22 +156,23 @@ async function taiwan50() {
   for (const m of members) {
     const r = byCode.get(m.code);
     if (!r) continue;
-    const close = num(r.ClosingPrice);
-    const change = num(r.Change);
-    asOf = rocDate(r.Date);
+    const close = r.Close;
+    asOf = r.Date;
     rows.push({
       code: m.code,
       name: m.name,
-      open: num(r.OpeningPrice),
-      high: num(r.HighestPrice),
-      low: num(r.LowestPrice),
+      open: r.Open,
+      high: r.High,
+      low: r.Low,
       close,
-      prev: close !== null && change !== null ? +(close - change).toFixed(2) : null,
-      volume: num(r.TradeVolume),
+      prev: close !== null && r.Change !== null ? +(close - r.Change).toFixed(2) : null,
+      volume: r.Volume,
+      bid: r.Bid,
+      ask: r.Ask,
     });
   }
   if (rows.length < 40) throw new Error(`Taiwan 50: only ${rows.length} rows matched`);
-  return { asOf, currency: 'TWD', source: 'TWSE OpenAPI STOCK_DAY_ALL', rows };
+  return { asOf, currency: 'TWD', source: 'TWSE daily closing report', rows };
 }
 
 /** Parse a CSV line with quoted fields. */

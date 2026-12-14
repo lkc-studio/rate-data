@@ -39,4 +39,4 @@ jobs:
           git add data/feed.json data/stocks.json data/tw_all.json data/us_all.json data/us_names.json data/crypto.json data/tw_extra.json
           git diff --cached --quiet && exit 0
           git commit -m "data: daily update"
-          for i in 1 2 3; do git pull --rebase && git push && break; sleep 5; done
+          for i in 1 2 3; do git pull --rebase -X theirs && git push && break; sleep 5; done

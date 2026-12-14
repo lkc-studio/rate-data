@@ -1,6 +1,7 @@
-# Taiwan closing prices soon after the 13:30 close. TWSE/TPEx publish their files a little after the
-# close, so this runs at 13:35 and checks again at 13:50, 14:05 and 14:20 Taipei time; a run only
-# commits when the files changed. (GitHub may start scheduled runs a few minutes late.)
+# Taiwan closing prices soon after the 13:30 close, from the exchanges' website closing reports
+# (which include the last bid and ask). Runs at 13:35 and re-checks at 13:50, 14:05 and 14:20 Taipei
+# time in case the reports are not out yet; a run only commits when the files changed.
+# (GitHub may start scheduled runs a few minutes late.)
 name: update-tw
 on:
   schedule:
@@ -30,4 +31,4 @@ jobs:
           git add data/stocks.json data/tw_all.json data/tw_extra.json
           git diff --cached --quiet && exit 0
           git commit -m "data: Taiwan close"
-          for i in 1 2 3; do git pull --rebase && git push && break; sleep 5; done
+          for i in 1 2 3; do git pull --rebase -X theirs && git push && break; sleep 5; done
