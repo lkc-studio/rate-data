@@ -131,11 +131,24 @@ try {
   for (const id of ['hibor1m', 'hiborON']) if (old?.quotes?.[id]) quotes[id] = old.quotes[id];
 }
 
+// Exchange rates for the app's portfolio totals (FRED H.10, published weekly, so about a week behind).
+const fx = {};
+for (const [id, series] of [['usdtwd', 'DEXTAUS'], ['usdhkd', 'DEXHKUS']]) {
+  try {
+    const d = await latestDaily(series);
+    fx[id] = { value: d.now.value, asOf: d.now.date, source: `FRED ${series}` };
+  } catch (e) {
+    console.warn(String(e), `— keeping previous ${id}`);
+    if (old?.fx?.[id]) fx[id] = old.fx[id];
+  }
+}
+
 const feed = {
   updatedAt: new Date().toISOString().slice(0, 10),
   series: { y10: { start: y10.start, values: y10.values }, y2: { start: y2.start, values: y2.values }, ff: { start: ff.start, values: ff.values }, ...(y20 ? { y20: { start: y20.start, values: y20.values } } : {}) },
   quotes,
   fedwatch: manual.fedwatch,
+  fx,
   macro: { ...manual.macro, ...(await autoMacro().catch((e) => (console.warn(String(e), '— using manual macro'), {}))) },
 };
 await mkdir(new URL('../data/', import.meta.url), { recursive: true });

@@ -210,6 +210,119 @@ async function writeAll(name, data) {
   console.log(name, data.rows.length, data.asOf);
 }
 
+/**
+ * Taiwan extras for every listed and OTC stock: valuation (PE, dividend yield, PB), the three
+ * institutional investors' net buying (shares), margin and short balances (lots of 1,000 shares),
+ * and the upcoming ex-dividend / ex-rights calendar. All from TWSE and TPEx open data.
+ */
+async function taiwanExtra() {
+  const by = new Map();
+  const row = (code) => {
+    if (!by.has(code)) by.set(code, { code, pe: null, dy: null, pb: null, fi: null, it: null, dl: null, tot: null, mb: null, mc: null, sb: null, sc: null });
+    return by.get(code);
+  };
+  const asOf = {};
+  const ua = { headers: { 'user-agent': 'Mozilla/5.0 (rate-data updater)', accept: 'application/json' } };
+  const part = async (name, fn) => {
+    try {
+      await fn();
+    } catch (e) {
+      console.warn(`tw_extra ${name}: ${e}`);
+    }
+  };
+
+  await part('valuation TWSE', async () => {
+    const j = await getJson('https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL', ua);
+    for (const r of j) if (twKeep(r.Code)) Object.assign(row(r.Code), { pe: num(r.PEratio), dy: num(r.DividendYield), pb: num(r.PBratio) });
+    asOf.valuation = rocDate(j[0].Date);
+  });
+  await part('valuation TPEx', async () => {
+    const j = await getJson('https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis', ua);
+    for (const r of j) if (twKeep(r.SecuritiesCompanyCode)) Object.assign(row(r.SecuritiesCompanyCode), { pe: num(r.PriceEarningRatio), dy: num(r.YieldRatio), pb: num(r.PriceBookRatio) });
+  });
+
+  await part('institutions TWSE', async () => {
+    // The daily report is only on the website API, by date: walk back to the latest trading day.
+    for (let k = 0; k < 8; k++) {
+      const d = new Date(Date.now() + 8 * 3600e3 - k * 86400e3).toISOString().slice(0, 10);
+      const j = await getJson(`https://www.twse.com.tw/rwd/zh/fund/T86?date=${d.replace(/-/g, '')}&selectType=ALLBUT0999&response=json`, ua);
+      if (j.stat === 'OK' && j.data?.length) {
+        const f = (name) => j.fields.indexOf(name);
+        const [ci, fi, it, dl, tot] = [f('證券代號'), f('外陸資買賣超股數(不含外資自營商)'), f('投信買賣超股數'), f('自營商買賣超股數'), f('三大法人買賣超股數')];
+        if ([ci, fi, it, dl, tot].some((x) => x < 0)) throw new Error('T86 fields changed');
+        for (const r of j.data) {
+          const code = String(r[ci]).trim();
+          if (twKeep(code)) Object.assign(row(code), { fi: num(r[fi]), it: num(r[it]), dl: num(r[dl]), tot: num(r[tot]) });
+        }
+        asOf.institutions = d;
+        return;
+      }
+      await sleep(1500);
+    }
+    throw new Error('no T86 data in the last 8 days');
+  });
+  await part('institutions TPEx', async () => {
+    const j = await getJson('https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading', ua);
+    for (const r of j) {
+      const code = r.SecuritiesCompanyCode;
+      if (!twKeep(code)) continue;
+      Object.assign(row(code), {
+        fi: num(pick(r, 'Foreign Investors include Mainland Area Investors (Foreign Dealers excluded)-Difference', 'ForeignInvestorsInclude MainlandAreaInvestors-Difference')),
+        it: num(r['SecuritiesInvestmentTrustCompanies-Difference']),
+        dl: num(r['Dealers-Difference']),
+        tot: num(r.TotalDifference),
+      });
+    }
+    asOf.institutionsOtc = rocDate(j[0].Date);
+  });
+
+  await part('margin TWSE', async () => {
+    const j = await getJson('https://openapi.twse.com.tw/v1/exchangeReport/MI_MARGN', ua);
+    for (const r of j) {
+      const code = r['股票代號'];
+      if (!twKeep(code)) continue;
+      const mb = num(r['融資今日餘額']), mp = num(r['融資前日餘額']), sb = num(r['融券今日餘額']), sp = num(r['融券前日餘額']);
+      Object.assign(row(code), { mb: mb ?? 0, mc: (mb ?? 0) - (mp ?? 0), sb: sb ?? 0, sc: (sb ?? 0) - (sp ?? 0) });
+    }
+  });
+  await part('margin TPEx', async () => {
+    const j = await getJson('https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance', ua);
+    for (const r of j) {
+      const code = r.SecuritiesCompanyCode;
+      if (!twKeep(code)) continue;
+      const mb = num(r.MarginPurchaseBalance), mp = num(r.MarginPurchaseBalancePreviousDay), sb = num(r.ShortSaleBalance), sp = num(r.ShortSaleBalancePreviousDay);
+      Object.assign(row(code), { mb: mb ?? 0, mc: (mb ?? 0) - (mp ?? 0), sb: sb ?? 0, sc: (sb ?? 0) - (sp ?? 0) });
+    }
+    asOf.margin = rocDate(j[0].Date);
+  });
+
+  const exdiv = [];
+  await part('ex-dividend TWSE', async () => {
+    const j = await getJson('https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL', ua);
+    for (const r of j) exdiv.push([rocDate(r.Date), r.Code, r.Name, r.Exdividend, num(r.CashDividend), num(r.StockDividendRatio), 'TWSE']);
+  });
+  await part('ex-dividend TPEx', async () => {
+    const j = await getJson('https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost', ua);
+    for (const r of j) exdiv.push([rocDate(r.ExRrightsExDividendDate), r.SecuritiesCompanyCode, r.CompanyName, String(r.ExRrightsExDividend).replace(/^除/, ''), num(r.CashDividend), num(r.StockDividendRatio), 'TPEx']);
+  });
+  const today = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+  const soon = exdiv.filter((e) => e[0] >= today).sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+
+  const cols = ['code', 'pe', 'dy', 'pb', 'fi', 'it', 'dl', 'tot', 'mb', 'mc', 'sb', 'sc'];
+  const rows = [...by.values()].map((r) => cols.map((c) => r[c]));
+  if (rows.length < 500) throw new Error(`tw_extra: only ${rows.length} rows`);
+  return {
+    asOf: asOf.institutions ?? asOf.valuation ?? today,
+    parts: asOf,
+    source: 'TWSE OpenAPI and website (BWIBBU_ALL, T86, MI_MARGN, TWT48U_ALL) + TPEx OpenAPI',
+    units: { institutions: 'shares', margin: 'lots of 1,000 shares' },
+    columns: cols,
+    rows,
+    exdivColumns: ['date', 'code', 'name', 'kind', 'cash', 'stockRatio', 'board'],
+    exdiv: soon,
+  };
+}
+
 /** Top 100 crypto assets by market cap from CoinGecko's keyless public API (one call; attribution required). */
 async function crypto() {
   const j = await getJson('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=100&page=1&price_change_percentage=24h');
@@ -233,6 +346,11 @@ try {
   await writeAll('crypto', await crypto());
 } catch (e) {
   console.warn(String(e), '— keeping previous crypto');
+}
+try {
+  await writeAll('tw_extra', await taiwanExtra());
+} catch (e) {
+  console.warn(String(e), '— keeping previous tw_extra');
 }
 try {
   await writeAll('tw_all', await taiwanAll());
