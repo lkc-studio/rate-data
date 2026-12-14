@@ -124,7 +124,12 @@ try {
       return v ? { v: parseFloat(v[1]), chg: c ? (c[1].includes('跌') ? -1 : 1) * parseFloat(c[2]) : null, at: x.at, s: x.s } : null;
     })
     .find(Boolean);
-  if (pick) property.ccl = pick;
+  if (pick) {
+    const was = oldProp.ccl;
+    // The weekly change, when the headline does not give it: compare with last week's stored figure.
+    const prev = was && was.v !== pick.v ? was.v : was?.prev ?? null;
+    property.ccl = { ...pick, prev, chg: pick.chg ?? (prev ? Math.round(((pick.v - prev) / prev) * 10000) / 100 : null) };
+  }
   console.log('CCL', pick ?? 'not found, keeping', property.ccl);
 } catch (e) {
   console.warn(String(e));
