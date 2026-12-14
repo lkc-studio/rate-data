@@ -342,7 +342,9 @@ try {
 } catch (e) {
   console.warn(String(e), '— keeping previous Taiwan 50');
 }
-try {
+// TW_ONLY=1: the quick run soon after the Taiwan close refreshes Taiwan files only.
+const TW_ONLY = process.env.TW_ONLY === '1';
+if (!TW_ONLY) try {
   await writeAll('crypto', await crypto());
 } catch (e) {
   console.warn(String(e), '— keeping previous crypto');
@@ -357,7 +359,8 @@ try {
 } catch (e) {
   console.warn(String(e), '— keeping previous tw_all');
 }
-if (process.env.MASSIVE_API_KEY) {
+if (TW_ONLY) console.log('TW_ONLY: skipping US quotes');
+else if (process.env.MASSIVE_API_KEY) {
   try {
     out.indexes.sp500 = await sp500(process.env.MASSIVE_API_KEY);
     console.log('S&P 500:', out.indexes.sp500.rows.length, out.indexes.sp500.asOf);
