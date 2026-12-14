@@ -58,8 +58,11 @@ async function feed(source, url) {
 }
 
 let old = {};
+let oldProp = {};
 try {
-  old = JSON.parse(await readFile(OUT, 'utf8')).markets ?? {};
+  const prev = JSON.parse(await readFile(OUT, 'utf8'));
+  old = prev.markets ?? {};
+  oldProp = prev.property ?? {};
 } catch {}
 const markets = {};
 for (const [m, list] of Object.entries(FEEDS)) {
@@ -86,4 +89,45 @@ for (const [m, list] of Object.entries(FEEDS)) {
   markets[m] = uniq.length ? uniq : (old[m] ?? []);
   console.log(m, markets[m].length, markets[m][0]?.t);
 }
-await writeFile(OUT, JSON.stringify({ updatedAt: new Date().toISOString(), note: 'Headlines and links only; each story belongs to its publisher.', markets }));
+
+// ---- Property price indices for the ticker ----
+const property = { ...oldProp };
+
+// Rating and Valuation Department: private domestic price index, all classes, monthly (official, open data).
+try {
+  const res = await fetch('https://www.rvd.gov.hk/datagovhk/1.4M.csv', { headers: { 'user-agent': 'Mozilla/5.0 (compatible; rate-data)' } });
+  if (!res.ok) throw new Error(`RVD HTTP ${res.status}`);
+  const rows = (await res.text())
+    .split(/\r?\n/)
+    .map((l) => l.split(','))
+    .filter((c) => /^\d{2}-\d{4}$/.test(c[0]?.trim()) && Number.isFinite(parseFloat(c[15])));
+  const [last, prev] = [rows.at(-1), rows.at(-2)];
+  if (!last || !prev) throw new Error('RVD: no rows');
+  const [mm, yyyy] = last[0].trim().split('-');
+  property.rvd = { v: parseFloat(last[15]), prev: parseFloat(prev[15]), month: `${yyyy}-${mm}`, provisional: (last[16] ?? '').trim() === 'P' };
+  console.log('RVD', property.rvd);
+} catch (e) {
+  console.warn(String(e));
+}
+
+// Centaline City Leading Index (CCL), weekly: read from news headlines that report it.
+try {
+  const q = encodeURIComponent('CCL 中原城市領先指數 when:14d');
+  const items = await feed('*', `https://news.google.com/rss/search?q=${q}&hl=zh-HK&gl=HK&ceid=HK:zh-Hant`);
+  const pick = items
+    .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''))
+    .map((x) => {
+      const v =
+        x.t.match(/CCL[^0-9A-Za-z]{0,12}(?:最新)?(?:報|报)?\s*(\d{3}\.\d{1,2})\s*(?:點|点)/) ??
+        x.t.match(/CCL.{0,30}?(?:報|报)\s*(\d{3}\.\d{1,2})\s*(?:點|点)/);
+      const c = x.t.match(/(?:按周|按週)\s*(微升|微跌|升|跌)\s*(\d+(?:\.\d+)?)\s*%/);
+      return v ? { v: parseFloat(v[1]), chg: c ? (c[1].includes('跌') ? -1 : 1) * parseFloat(c[2]) : null, at: x.at, s: x.s } : null;
+    })
+    .find(Boolean);
+  if (pick) property.ccl = pick;
+  console.log('CCL', pick ?? 'not found, keeping', property.ccl);
+} catch (e) {
+  console.warn(String(e));
+}
+
+await writeFile(OUT, JSON.stringify({ updatedAt: new Date().toISOString(), note: 'Headlines and links only; each story belongs to its publisher.', markets, property }));
