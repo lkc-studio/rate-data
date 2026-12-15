@@ -137,7 +137,7 @@ try {
 
 // Exchange rates for the app's portfolio totals (FRED H.10, published weekly, so about a week behind).
 const fx = {};
-for (const [id, series] of [['usdtwd', 'DEXTAUS'], ['usdhkd', 'DEXHKUS']]) {
+for (const [id, series] of [['usdtwd', 'DEXTAUS'], ['usdhkd', 'DEXHKUS'], ['usdcny', 'DEXCHUS']]) {
   try {
     const d = await latestDaily(series);
     fx[id] = { value: d.now.value, asOf: d.now.date, source: `FRED ${series}` };
