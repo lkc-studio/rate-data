@@ -51,6 +51,11 @@ for (const r of en.rows) {
   const short = String(Number(code));
   rows.push([short, zhName.get(code) || String(r[ce.name]).trim(), String(r[ce.name]).trim(), etf ? 'ETF' : 'EQ']);
 }
+if (rows.length < 1000) {
+  console.log('HEAD', JSON.stringify(en.head), JSON.stringify(ce));
+  console.log('SAMPLE', JSON.stringify(en.rows.slice(0, 8)));
+  console.log('CATS', JSON.stringify([...new Set(en.rows.map((r) => r[ce.cat]))].slice(0, 30)));
+}
 if (rows.length < 1000) throw new Error(`only ${rows.length} rows, keeping the old file`);
 
 // Hang Seng Index constituents, read from the Wikipedia article's constituent table (SEHK codes).
