@@ -18,7 +18,8 @@ import { join } from 'node:path';
 const OUT = new URL('../data/tw_property.json', import.meta.url);
 const ZIP = 'https://plvr.land.moi.gov.tw/Download?type=zip&fileName=lvr_landcsv.zip';
 const PING = 0.3025; // 1 m² = 0.3025 坪
-const RECENT = 40;
+const RECENT = 40; // newest sales per city
+const PER_DIST = 12; // and at least this many per district, so a district picked in the app has its own list
 const HISTORY = 120;
 
 const CITIES = {
@@ -139,11 +140,16 @@ function build(dir) {
     for (const s of sales) (byDist.get(s.dist) ?? byDist.set(s.dist, []).get(s.dist)).push(s);
     const districts = [...byDist]
       .map(([d, l]) => ({ name: d, ...summarise(l) }))
-      .filter((d) => d.n >= 3)
+      .filter((d) => d.n >= 1)
       .sort((a, b) => b.n - a.n);
+    const seen = new Map();
     const recent = [...sales]
       .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
-      .slice(0, RECENT)
+      .filter((s, i) => {
+        const k = (seen.get(s.dist) ?? 0) + 1;
+        seen.set(s.dist, k);
+        return i < RECENT || k <= PER_DIST;
+      })
       .map((s) => [s.date, s.dist, s.addr.replace(name, ''), s.type, r0(s.total), r1(s.unit), r1(s.ping), s.floor, s.floors, s.rooms || null, s.built]);
     cities.push({ code, name, ...summarise(sales), presale: summarise(presale), districts, recent });
   }
