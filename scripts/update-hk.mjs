@@ -16,7 +16,17 @@ async function sheet(url) {
   const res = await fetch(url, { headers: UA });
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
   const wb = XLSX.read(Buffer.from(await res.arrayBuffer()), { type: 'buffer' });
-  const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  // HKEX's file declares a too-small sheet range; rebuild it from the cells actually present.
+  let maxR = 0, maxC = 0;
+  for (const k of Object.keys(ws)) {
+    if (k[0] === '!') continue;
+    const a = XLSX.utils.decode_cell(k);
+    if (a.r > maxR) maxR = a.r;
+    if (a.c > maxC) maxC = a.c;
+  }
+  ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: maxR, c: maxC } });
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' });
   const h = rows.findIndex((r) => /stock code|股份代號/i.test(String(r[0])));
   if (h < 0) throw new Error(`${url}: header not found`);
   const date = rows.slice(0, h).flat().join(' ').match(/(\d{2})\/(\d{2})\/(\d{4})/);
