@@ -70,6 +70,8 @@ function builtYear(s) {
   const y = roc + 1911;
   return y >= 1900 && y <= 2100 ? y : null;
 }
+/** Full-width digits and letters (３１巷) → ASCII (31巷). */
+const halfWidth = (s) => s.replace(/[０-９Ａ-Ｚａ-ｚ－]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
 const median = (a) => {
   if (!a.length) return null;
   const s = [...a].sort((x, y) => x - y);
@@ -114,7 +116,7 @@ function readSales(dir, file) {
     const unit = unitM2 / PING / 10_000; // 萬元/坪
     if (unit < 1 || unit > 500) continue; // drop obvious data-entry errors
     out.push({
-      date, dist: r[C.dist], addr: r[C.addr] ?? '', type: type.replace(/\(.*?\)/g, ''),
+      date, dist: r[C.dist], addr: halfWidth(r[C.addr] ?? ''), type: type.replace(/\(.*?\)/g, ''),
       total: total / 10_000, unit, ping: area * PING, floor: r[C.floor] ?? '', floors: r[C.floors] ?? '',
       rooms: C.rooms >= 0 ? num(r[C.rooms]) : 0, built: builtYear(r[C.built]),
     });
