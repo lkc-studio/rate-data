@@ -1,0 +1,31 @@
+# Taiwan 實價登錄 (actual price registration) → data/tw_property.json.
+# The Ministry of the Interior publishes a new period on the 1st, 11th and 21st; this checks daily
+# at 10:23 Taipei time and only commits when the file changed.
+name: update-property
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+  push:
+    paths: ['scripts/update-property.mjs', '.github/workflows/update-property.yml']
+permissions:
+  contents: write
+concurrency:
+  group: data-commit
+  cancel-in-progress: false
+jobs:
+  property:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node scripts/update-property.mjs
+      - name: Commit
+        run: |
+          git config user.name "data-bot"
+          git config user.email "data-bot@users.noreply.github.com"
+          git add data/tw_property.json
+          git diff --cached --quiet && exit 0
+          git commit -m "data: Taiwan property (實價登錄)"
+          for i in 1 2 3; do git pull --rebase -X theirs && git push && break; sleep 5; done
