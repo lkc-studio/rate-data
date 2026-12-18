@@ -24,6 +24,8 @@ const OUT = new URL('../data/tw_property.json', import.meta.url);
 const ZIP = 'https://plvr.land.moi.gov.tw/Download?type=zip&fileName=lvr_landcsv.zip';
 const SEASON_ZIP = (season) => `https://plvr.land.moi.gov.tw/DownloadSeason?season=${season}&type=zip&fileName=lvr_landcsv.zip`;
 const SEASONS = 5; // current season and the four before it: enough for 12 months of deal dates
+// A season's file appears only after the season ends; until then its earlier releases (1st, 11th, 21st) fill the gap.
+const HISTORY_ZIP = (yyyymmdd) => `https://plvr.land.moi.gov.tw/DownloadHistory?type=history&fileName=${yyyymmdd}`;
 const PING = 0.3025; // 1 m² = 0.3025 坪
 const RECENT = 40; // newest sales per city
 const PER_DIST = 12; // and at least this many per district, so a district picked in the app has its own list
@@ -291,6 +293,7 @@ function main() {
     const cur = mkdtempSync(join(tmpdir(), 'lvr-'));
     fetchZip(ZIP, cur); // the current period is required
     dirs = [cur];
+    const missing = [];
     for (const season of seasons(SEASONS)) {
       const d = mkdtempSync(join(tmpdir(), `lvr-${season}-`));
       try {
@@ -299,6 +302,27 @@ function main() {
         console.log('season', season, 'ok');
       } catch {
         console.log('season', season, 'not available');
+        missing.push(season);
+      }
+    }
+    // Past releases of the newest season(s) not yet published as a whole.
+    for (const season of missing.slice(0, 1)) {
+      const y = Number(season.slice(0, -2)) + 1911;
+      const q = Number(season.slice(-1));
+      const today = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10).replace(/-/g, '');
+      for (let m = (q - 1) * 3 + 1; m <= q * 3; m++) {
+        for (const day of ['01', '11', '21']) {
+          const stamp = `${y}${String(m).padStart(2, '0')}${day}`;
+          if (stamp >= today) continue;
+          const d = mkdtempSync(join(tmpdir(), `lvr-${stamp}-`));
+          try {
+            fetchZip(HISTORY_ZIP(stamp), d);
+            dirs.push(d);
+            console.log('release', stamp, 'ok');
+          } catch {
+            console.log('release', stamp, 'not available');
+          }
+        }
       }
     }
   }
