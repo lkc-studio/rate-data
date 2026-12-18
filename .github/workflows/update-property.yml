@@ -1,4 +1,5 @@
-# Taiwan 實價登錄 (actual price registration) → data/tw_property.json.
+# Taiwan 實價登錄 (actual price registration) → data/tw_property.json, and Hong Kong official property data
+# (RVD first/second-hand sales, Housing Authority 居屋/綠置居 transactions) → data/hk_property.json.
 # The Ministry of the Interior publishes a new period on the 1st, 11th and 21st; this checks daily
 # at 10:23 Taipei time and only commits when the file changed.
 name: update-property
@@ -7,7 +8,7 @@ on:
     - cron: '23 2 * * *'
   workflow_dispatch:
   push:
-    paths: ['scripts/update-property.mjs', '.github/workflows/update-property.yml']
+    paths: ['scripts/update-property.mjs', 'scripts/update-hk-property.mjs', '.github/workflows/update-property.yml']
 permissions:
   contents: write
 concurrency:
@@ -21,11 +22,16 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: node scripts/update-property.mjs
+        continue-on-error: true
+      - name: Hong Kong (RVD sales, 居屋/綠置居 transactions)
+        run: node scripts/update-hk-property.mjs
+        continue-on-error: true
       - name: Commit
         run: |
           git config user.name "data-bot"
           git config user.email "data-bot@users.noreply.github.com"
           git add data/tw_property.json
+          git add data/hk_property.json 2>/dev/null || true
           git diff --cached --quiet && exit 0
-          git commit -m "data: Taiwan property (實價登錄)"
+          git commit -m "data: Taiwan and Hong Kong property"
           for i in 1 2 3; do git pull --rebase -X theirs && git push && break; sleep 5; done

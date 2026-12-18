@@ -5,9 +5,10 @@
  *   node scripts/update-property.mjs dir/       read already-unzipped CSVs from dir/ (for testing)
  *
  * The ministry publishes the current period's records on the 1st, 11th and 21st of each month as one zip
- * of CSVs, one per city and kind: <letter>_lvr_land_a.csv (existing homes) and _b.csv (pre-sale).
+ * of CSVs, one per city and kind: <letter>_lvr_land_a.csv (existing homes), _b.csv (pre-sale) and _c.csv (rentals).
  * For each city: count, median price per ping (萬元/坪), median total (萬元), each district, and the
- * newest residential sales. A run that fails leaves the previous file untouched.
+ * newest residential sales; pre-sale projects (建案) with their medians and newest sales; and rents
+ * (whole-flat rentals for the medians, every rental in the newest list). A run that fails leaves the previous file untouched.
  * history keeps one entry per new release so the app can draw a trend over time.
  */
 import { execFileSync } from 'node:child_process';
@@ -94,7 +95,7 @@ function readSales(dir, file) {
     dist: col('鄉鎮市區'), target: col('交易標的'), addr: col('土地位置建物門牌'), date: col('交易年月日'),
     type: col('建物型態'), use: col('主要用途'), area: col('建物移轉總面積平方公尺'), total: col('總價元'),
     unit: col('單價元平方公尺'), floor: col('移轉層次'), floors: col('總樓層數'), built: col('建築完成年月'),
-    note: col('備註'), rooms: col('建物現況格局-房'),
+    note: col('備註'), rooms: col('建物現況格局-房'), project: col('建案名稱'), cancel: col('解約情形'),
   };
   if (C.dist < 0 || C.unit < 0 || C.total < 0) throw new Error(`${file}: unexpected header ${h.slice(0, 8).join(',')}`);
   const out = [];
@@ -109,6 +110,7 @@ function readSales(dir, file) {
     if (use && !use.includes('住')) continue;
     if (/車位|工廠|廠辦|倉庫|店面|辦公/.test(type)) continue;
     if (/親友|員工|特殊關係|共有人|二親等|瑕疵|凶宅|毛胚/.test(note)) continue;
+    if (C.cancel >= 0 && String(r[C.cancel] ?? '').trim()) continue; // pre-sale contract cancelled
     const unitM2 = num(r[C.unit]);
     const total = num(r[C.total]);
     const area = num(r[C.area]);
@@ -120,9 +122,72 @@ function readSales(dir, file) {
       date, dist: r[C.dist], addr: halfWidth(r[C.addr] ?? ''), type: type.replace(/\(.*?\)/g, ''),
       total: total / 10_000, unit, ping: area * PING, floor: r[C.floor] ?? '', floors: r[C.floors] ?? '',
       rooms: C.rooms >= 0 ? num(r[C.rooms]) : 0, built: builtYear(r[C.built]),
+      project: C.project >= 0 ? halfWidth(String(r[C.project] ?? '').trim()) : '',
     });
   }
   return out;
+}
+
+/** Residential rentals: monthly rent (元), area, rental form (整層住家, 獨立套房…). */
+function readRents(dir, file) {
+  const path = join(dir, file);
+  if (!existsSync(path)) return [];
+  const rows = parseCsv(readFileSync(path, 'utf8').replace(/^﻿/, ''));
+  if (rows.length < 3) return [];
+  const h = rows[0].map((s) => s.trim());
+  const col = (...names) => names.map((n) => h.indexOf(n)).find((i) => i >= 0) ?? -1;
+  const C = {
+    dist: col('鄉鎮市區'), target: col('交易標的'), addr: col('土地位置建物門牌'), date: col('租賃年月日', '交易年月日'),
+    type: col('建物型態'), use: col('主要用途'), area: col('建物總面積平方公尺', '建物移轉總面積平方公尺'), total: col('總額元', '總價元'),
+    floor: col('租賃層次', '移轉層次'), floors: col('總樓層數'), rooms: col('建物現況格局-房'), form: col('出租型態'), note: col('備註'),
+  };
+  if (C.dist < 0 || C.total < 0 || C.date < 0) throw new Error(`${file}: unexpected header ${h.slice(0, 12).join(',')}`);
+  const out = [];
+  for (const r of rows.slice(2)) {
+    if (r.length < h.length - 2) continue;
+    const target = r[C.target] ?? '';
+    const use = r[C.use] ?? '';
+    const type = r[C.type] ?? '';
+    if (target && !target.includes('建物')) continue;
+    if (use && !use.includes('住')) continue;
+    if (/車位|工廠|廠辦|倉庫|店面|辦公/.test(type)) continue;
+    if (/親友|員工|特殊關係/.test(r[C.note] ?? '')) continue;
+    const rent = num(r[C.total]);
+    const date = rocDate(r[C.date]);
+    const ping = num(r[C.area]) * PING;
+    if (!rent || !date || rent < 1000 || rent > 2_000_000) continue;
+    out.push({
+      date, dist: r[C.dist], addr: halfWidth(r[C.addr] ?? ''), type: type.replace(/\(.*?\)/g, ''), rent, ping,
+      floor: C.floor >= 0 ? r[C.floor] ?? '' : '', floors: C.floors >= 0 ? r[C.floors] ?? '' : '',
+      rooms: C.rooms >= 0 ? num(r[C.rooms]) : 0, form: C.form >= 0 ? String(r[C.form] ?? '').trim() : '',
+    });
+  }
+  return out;
+}
+
+const newest = (a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
+
+/** Pre-sale: projects (建案) with the most sales this period, and the newest sales. */
+function presaleOf(list, city) {
+  const byProj = new Map();
+  for (const s of list) if (s.project) (byProj.get(s.project) ?? byProj.set(s.project, []).get(s.project)).push(s);
+  const projects = [...byProj]
+    .map(([name, l]) => [name, l[0].dist, l.length, r1(median(l.map((x) => x.unit))), r0(median(l.map((x) => x.total))), l.map((x) => x.date).sort().at(-1)])
+    .sort((a, b) => b[2] - a[2])
+    .slice(0, 30);
+  const recent = [...list].sort(newest).slice(0, 30).map((s) => [s.date, s.dist, s.project || s.addr.replace(city, ''), r0(s.total), r1(s.unit), r1(s.ping), s.floor, s.rooms || null]);
+  return { ...summarise(list), projects, recent };
+}
+
+/** Rents: medians from whole-flat rentals (rooms in shared flats would skew per-ping figures). */
+function rentOf(list, city) {
+  const whole = list.filter((x) => !x.form || x.form.includes('整'));
+  const perPing = (l) => r0(median(l.filter((x) => x.ping >= 3).map((x) => x.rent / x.ping)));
+  const byDist = new Map();
+  for (const s of whole) (byDist.get(s.dist) ?? byDist.set(s.dist, []).get(s.dist)).push(s);
+  const districts = [...byDist].map(([name, l]) => ({ name, n: l.length, rent: r0(median(l.map((x) => x.rent))), perPing: perPing(l) })).sort((a, b) => b.n - a.n);
+  const recent = [...list].sort(newest).slice(0, 30).map((s) => [s.date, s.dist, s.addr.replace(city, ''), s.form || s.type, r0(s.rent), r1(s.ping), s.floor, s.rooms || null]);
+  return { n: whole.length, all: list.length, rent: r0(median(whole.map((x) => x.rent))), perPing: perPing(whole), districts, recent };
 }
 
 function summarise(list) {
@@ -135,6 +200,7 @@ function build(dir) {
   for (const [code, name] of Object.entries(CITIES)) {
     const sales = readSales(dir, `${code}_lvr_land_a.csv`);
     const presale = readSales(dir, `${code}_lvr_land_b.csv`);
+    const rents = readRents(dir, `${code}_lvr_land_c.csv`);
     if (!sales.length && !presale.length) continue;
     const byDist = new Map();
     for (const s of sales) (byDist.get(s.dist) ?? byDist.set(s.dist, []).get(s.dist)).push(s);
@@ -151,7 +217,7 @@ function build(dir) {
         return i < RECENT || k <= PER_DIST;
       })
       .map((s) => [s.date, s.dist, s.addr.replace(name, ''), s.type, r0(s.total), r1(s.unit), r1(s.ping), s.floor, s.floors, s.rooms || null, s.built]);
-    cities.push({ code, name, ...summarise(sales), presale: summarise(presale), districts, recent });
+    cities.push({ code, name, ...summarise(sales), presale: presaleOf(presale, name), rent: rentOf(rents, name), districts, recent });
   }
   if (cities.length < 6) throw new Error(`only ${cities.length} cities parsed from ${files.length} files`);
   const dates = cities.flatMap((c) => c.recent.map((r) => r[0])).sort();
@@ -187,10 +253,14 @@ function main() {
     source: '內政部不動產交易實價查詢服務網 開放資料（本期）',
     unit: '萬元/坪',
     recentColumns: ['date', 'district', 'address', 'type', 'total', 'unit', 'ping', 'floor', 'floors', 'rooms', 'built'],
+    presaleColumns: { projects: ['project', 'district', 'n', 'unit', 'total', 'latest'], recent: ['date', 'district', 'project', 'total', 'unit', 'ping', 'floor', 'rooms'] },
+    rentColumns: { recent: ['date', 'district', 'address', 'form', 'rent', 'ping', 'floor', 'rooms'] },
     cities,
     history,
   };
   writeFileSync(OUT, JSON.stringify(out));
+  const tp = cities.find((c) => c.code === 'a');
+  console.log('presale', tp?.presale.n, tp?.presale.projects.slice(0, 2), 'rent', tp?.rent.n, tp?.rent.rent, tp?.rent.perPing, tp?.rent.recent[0]);
   console.log('tw_property', cities.length, 'cities, latest', latest, prev?.sig === sig ? '(unchanged)' : '(new release)');
 }
 

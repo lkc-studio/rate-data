@@ -1,0 +1,163 @@
+// Hong Kong property data from official free sources → data/hk_property.json.
+//  • Rating and Valuation Department 7.3.csv: domestic sale-and-purchase agreements each month,
+//    first-hand (Primary) vs second-hand (Secondary), number and total consideration (HK$ million).
+//  • Housing Authority open data: every flat sold in each Home Ownership Scheme (居屋) and Green Form
+//    Subsidised Home Ownership Scheme (綠置居) sale exercise, with date, estate, floor, area and price.
+// Each source is optional: if one fails, the previous file's part is kept.
+import { readFile, writeFile } from 'node:fs/promises';
+
+const OUT = new URL('../data/hk_property.json', import.meta.url);
+const UA = { 'user-agent': 'Mozilla/5.0 (compatible; rate-data)' };
+const SQFT = 10.7639;
+
+let old = null;
+try {
+  old = JSON.parse(await readFile(OUT, 'utf8'));
+} catch {}
+
+async function get(url) {
+  const res = await fetch(url, { headers: UA });
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  return res;
+}
+const num = (v) => {
+  const n = Number(String(v ?? '').replace(/[^\d.\-]/g, ''));
+  return Number.isFinite(n) ? n : NaN;
+};
+const median = (a) => {
+  const s = a.filter(Number.isFinite).sort((x, y) => x - y);
+  if (!s.length) return null;
+  const k = s.length >> 1;
+  return s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2;
+};
+
+// ---- First-hand vs second-hand sales (RVD) ----
+async function sales() {
+  const text = await (await get('https://www.rvd.gov.hk/datagovhk/7.3.csv')).text();
+  const rows = [];
+  for (const line of text.split(/\r?\n/)) {
+    const c = line.split(',').map((s) => s.trim());
+    const m = /^(\d{2})-(\d{4})$/.exec(c[0] ?? '');
+    if (!m) continue;
+    const v = c.slice(1, 5).map(num);
+    if (v.some((x) => !Number.isFinite(x))) continue;
+    rows.push([`${m[2]}-${m[1]}`, ...v]);
+  }
+  if (rows.length < 100) throw new Error(`7.3.csv: only ${rows.length} rows`);
+  rows.sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  return { columns: ['month', 'primaryN', 'primaryV', 'secondaryN', 'secondaryV'], unitV: 'HK$ million', rows: rows.slice(-60) };
+}
+
+// ---- 居屋 / 綠置居 transactions (Housing Authority) ----
+const SCHEMES = [];
+for (let y = 2018; y <= new Date().getFullYear() + 1; y++) {
+  const yy = String(y % 100).padStart(2, '0');
+  SCHEMES.push({ id: `HOS${y}`, kind: '居屋', year: y, files: [`ssfs-sale-transactions-0${yy}`] });
+  SCHEMES.push({ id: `GSH${y}`, kind: '綠置居', year: y, files: [`ssfs-sale-transactions-g${yy}`, `ssfs-sale-transactions-G${yy}`] });
+}
+
+/** Records as objects, whether the file is an array of objects, {data:[...]}, or a header row plus arrays. */
+function records(j) {
+  let a = Array.isArray(j) ? j : j?.data ?? j?.records ?? j?.result ?? Object.values(j ?? {}).find(Array.isArray) ?? [];
+  if (a.length && Array.isArray(a[0])) {
+    const head = a[0].map(String);
+    a = a.slice(1).map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]])));
+  }
+  return a.filter((r) => r && typeof r === 'object');
+}
+
+/** Find each field by its name (Chinese or English), checked against the values. */
+function fieldsOf(rows) {
+  const keys = Object.keys(rows[0] ?? {});
+  const pick = (re, test = () => true) => keys.find((k) => re.test(k) && rows.slice(0, 20).some((r) => test(r[k])));
+  const isDate = (v) => /^\d{1,2}[-/.]\d{1,2}[-/.]\d{4}$|^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/.test(String(v ?? '').trim());
+  return {
+    date: pick(/日期|date/i, isDate) ?? keys.find((k) => rows.slice(0, 20).some((r) => isDate(r[k]))),
+    estate: pick(/屋苑|苑名|發展項目|項目名稱|estate|court|development|name of/i, (v) => String(v ?? '').trim().length > 1),
+    block: pick(/座|block/i),
+    floor: pick(/樓層|floor/i),
+    flat: pick(/單位|flat|unit/i, (v) => String(v ?? '').trim().length <= 6),
+    areaFt: pick(/平方呎|呎|sq\.?\s*f|ft/i, (v) => num(v) > 50),
+    areaM2: pick(/平方米|米|sq\.?\s*m|m2|㎡/i, (v) => num(v) > 5),
+    price: pick(/價|price|consideration/i, (v) => num(v) > 100_000),
+    address: pick(/地址|address/i),
+  };
+}
+const isoDate = (v) => {
+  const s = String(v ?? '').trim();
+  let m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(s);
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(s);
+  return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : null;
+};
+
+async function scheme(s) {
+  for (const f of s.files) {
+    let j;
+    try {
+      j = await (await get(`https://data.housingauthority.gov.hk/dataset/ssfs/${f}_tc.json`)).json();
+    } catch {
+      continue;
+    }
+    const rows = records(j);
+    if (!rows.length) continue;
+    const F = fieldsOf(rows);
+    console.log(s.id, rows.length, 'rows; fields', JSON.stringify(F), 'sample', JSON.stringify(rows[0]).slice(0, 400));
+    if (!F.price || !F.estate) throw new Error(`${s.id}: price/estate field not found in ${JSON.stringify(Object.keys(rows[0]))}`);
+    const list = rows
+      .map((r) => {
+        const price = num(r[F.price]);
+        const ft = F.areaFt ? num(r[F.areaFt]) : F.areaM2 ? num(r[F.areaM2]) * SQFT : NaN;
+        return {
+          date: F.date ? isoDate(r[F.date]) : null,
+          estate: String(r[F.estate] ?? '').trim(),
+          block: F.block ? String(r[F.block] ?? '').trim() : '',
+          floor: F.floor ? String(r[F.floor] ?? '').trim() : '',
+          flat: F.flat ? String(r[F.flat] ?? '').trim() : '',
+          ft: Number.isFinite(ft) && ft > 50 ? Math.round(ft) : null,
+          price,
+        };
+      })
+      .filter((x) => x.estate && Number.isFinite(x.price) && x.price > 100_000);
+    if (!list.length) return null;
+    const byEstate = new Map();
+    for (const x of list) (byEstate.get(x.estate) ?? byEstate.set(x.estate, []).get(x.estate)).push(x);
+    const perFt = (l) => {
+      const m = median(l.filter((x) => x.ft).map((x) => x.price / x.ft));
+      return m == null ? null : Math.round(m);
+    };
+    const estates = [...byEstate]
+      .map(([name, l]) => ({ name, n: l.length, median: Math.round(median(l.map((x) => x.price))), low: Math.min(...l.map((x) => x.price)), high: Math.max(...l.map((x) => x.price)), perFt: perFt(l) }))
+      .sort((a, b) => b.n - a.n);
+    const recent = [...list]
+      .sort((a, b) => ((a.date ?? '') < (b.date ?? '') ? 1 : -1))
+      .slice(0, 300)
+      .map((x) => [x.date, x.estate, x.block, x.floor, x.flat, x.ft, x.price]);
+    const dates = list.map((x) => x.date).filter(Boolean).sort();
+    return { id: s.id, kind: s.kind, year: s.year, n: list.length, median: Math.round(median(list.map((x) => x.price))), perFt: perFt(list), from: dates[0] ?? null, to: dates.at(-1) ?? null, estates, recent };
+  }
+  return null;
+}
+
+const out = { asOf: new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10), source: '差餉物業估價署 7.3 住宅買賣；房屋委員會 居屋及綠置居成交（開放數據）' };
+try {
+  out.sales = await sales();
+  console.log('sales', out.sales.rows.at(-1));
+} catch (e) {
+  console.warn(String(e));
+  out.sales = old?.sales ?? null;
+}
+const schemes = [];
+for (const s of SCHEMES) {
+  try {
+    const r = await scheme(s);
+    if (r) schemes.push(r);
+  } catch (e) {
+    console.warn(String(e));
+  }
+}
+console.log('schemes', schemes.map((s) => `${s.id}:${s.n}`).join(' '));
+out.subsidised = schemes.length ? { recentColumns: ['date', 'estate', 'block', 'floor', 'flat', 'sqft', 'price'], schemes: schemes.sort((a, b) => b.year - a.year || a.kind.localeCompare(b.kind)) } : old?.subsidised ?? null;
+if (!out.sales && !out.subsidised) throw new Error('no Hong Kong property data');
+await writeFile(OUT, JSON.stringify(out));
+console.log('hk_property written');
