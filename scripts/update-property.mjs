@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 /**
  * Builds data/tw_property.json from Taiwan's 實價登錄 (actual price registration) open data (Node 20+).
- *   node scripts/update-property.mjs            download the current period from the Ministry of the Interior
- *   node scripts/update-property.mjs dir/       read already-unzipped CSVs from dir/ (for testing)
+ *   node scripts/update-property.mjs            download from the Ministry of the Interior
+ *   node scripts/update-property.mjs dir/ …     read already-unzipped CSVs from one or more dirs (for testing)
+ *
+ * One release only holds about ten days of newly registered deals, so this pools the current period with the
+ * last few seasons' files (DownloadSeason), drops duplicates by each record's 編號, and summarises two windows
+ * by deal date: the last 3 months (top-level fields, as before) and the last 12 months (`y1`).
  *
  * The ministry publishes the current period's records on the 1st, 11th and 21st of each month as one zip
  * of CSVs, one per city and kind: <letter>_lvr_land_a.csv (existing homes), _b.csv (pre-sale) and _c.csv (rentals).
@@ -18,6 +22,8 @@ import { join } from 'node:path';
 
 const OUT = new URL('../data/tw_property.json', import.meta.url);
 const ZIP = 'https://plvr.land.moi.gov.tw/Download?type=zip&fileName=lvr_landcsv.zip';
+const SEASON_ZIP = (season) => `https://plvr.land.moi.gov.tw/DownloadSeason?season=${season}&type=zip&fileName=lvr_landcsv.zip`;
+const SEASONS = 5; // current season and the four before it: enough for 12 months of deal dates
 const PING = 0.3025; // 1 m² = 0.3025 坪
 const RECENT = 40; // newest sales per city
 const PER_DIST = 12; // and at least this many per district, so a district picked in the app has its own list
@@ -95,7 +101,7 @@ function readSales(dir, file) {
     dist: col('鄉鎮市區'), target: col('交易標的'), addr: col('土地位置建物門牌'), date: col('交易年月日'),
     type: col('建物型態'), use: col('主要用途'), area: col('建物移轉總面積平方公尺'), total: col('總價元'),
     unit: col('單價元平方公尺'), floor: col('移轉層次'), floors: col('總樓層數'), built: col('建築完成年月'),
-    note: col('備註'), rooms: col('建物現況格局-房'), project: col('建案名稱'), cancel: col('解約情形'),
+    note: col('備註'), rooms: col('建物現況格局-房'), project: col('建案名稱'), cancel: col('解約情形'), id: col('編號'),
   };
   if (C.dist < 0 || C.unit < 0 || C.total < 0) throw new Error(`${file}: unexpected header ${h.slice(0, 8).join(',')}`);
   const out = [];
@@ -123,6 +129,7 @@ function readSales(dir, file) {
       total: total / 10_000, unit, ping: area * PING, floor: r[C.floor] ?? '', floors: r[C.floors] ?? '',
       rooms: C.rooms >= 0 ? num(r[C.rooms]) : 0, built: builtYear(r[C.built]),
       project: C.project >= 0 ? halfWidth(String(r[C.project] ?? '').trim()) : '',
+      id: C.id >= 0 ? String(r[C.id] ?? '').trim() : '',
     });
   }
   return out;
@@ -139,7 +146,7 @@ function readRents(dir, file) {
   const C = {
     dist: col('鄉鎮市區'), target: col('交易標的'), addr: col('土地位置建物門牌'), date: col('租賃年月日', '交易年月日'),
     type: col('建物型態'), use: col('主要用途'), area: col('建物總面積平方公尺', '建物移轉總面積平方公尺'), total: col('總額元', '總價元'),
-    floor: col('租賃層次', '移轉層次'), floors: col('總樓層數'), rooms: col('建物現況格局-房'), form: col('出租型態'), note: col('備註'),
+    floor: col('租賃層次', '移轉層次'), floors: col('總樓層數'), rooms: col('建物現況格局-房'), form: col('出租型態'), note: col('備註'), id: col('編號'),
   };
   if (C.dist < 0 || C.total < 0 || C.date < 0) throw new Error(`${file}: unexpected header ${h.slice(0, 12).join(',')}`);
   const out = [];
@@ -160,12 +167,22 @@ function readRents(dir, file) {
       date, dist: r[C.dist], addr: halfWidth(r[C.addr] ?? ''), type: type.replace(/\(.*?\)/g, ''), rent, ping,
       floor: C.floor >= 0 ? r[C.floor] ?? '' : '', floors: C.floors >= 0 ? r[C.floors] ?? '' : '',
       rooms: C.rooms >= 0 ? num(r[C.rooms]) : 0, form: C.form >= 0 ? String(r[C.form] ?? '').trim() : '',
+      id: C.id >= 0 ? String(r[C.id] ?? '').trim() : '',
     });
   }
   return out;
 }
 
 const newest = (a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
+/** Newest first: the first `top` rows, plus at least `perDist` per district so a district picked in the app has its own list. */
+function newestList(list, top, perDist) {
+  const seen = new Map();
+  return [...list].sort(newest).filter((s, i) => {
+    const k = (seen.get(s.dist) ?? 0) + 1;
+    seen.set(s.dist, k);
+    return i < top || k <= perDist;
+  });
+}
 
 /** Pre-sale: projects (建案) with the most sales this period, and the newest sales. */
 function presaleOf(list, city) {
@@ -174,9 +191,8 @@ function presaleOf(list, city) {
   const projects = [...byProj]
     .map(([name, l]) => [name, l[0].dist, l.length, r1(median(l.map((x) => x.unit))), r0(median(l.map((x) => x.total))), l.map((x) => x.date).sort().at(-1)])
     .sort((a, b) => b[2] - a[2])
-    .slice(0, 30);
-  const recent = [...list].sort(newest).slice(0, 30).map((s) => [s.date, s.dist, s.project || s.addr.replace(city, ''), r0(s.total), r1(s.unit), r1(s.ping), s.floor, s.rooms || null]);
-  return { ...summarise(list), projects, recent };
+    .slice(0, 60);
+  return { ...summarise(list), projects };
 }
 
 /** Rents: medians from whole-flat rentals (rooms in shared flats would skew per-ping figures). */
@@ -186,53 +202,107 @@ function rentOf(list, city) {
   const byDist = new Map();
   for (const s of whole) (byDist.get(s.dist) ?? byDist.set(s.dist, []).get(s.dist)).push(s);
   const districts = [...byDist].map(([name, l]) => ({ name, n: l.length, rent: r0(median(l.map((x) => x.rent))), perPing: perPing(l) })).sort((a, b) => b.n - a.n);
-  const recent = [...list].sort(newest).slice(0, 30).map((s) => [s.date, s.dist, s.addr.replace(city, ''), s.form || s.type, r0(s.rent), r1(s.ping), s.floor, s.rooms || null]);
-  return { n: whole.length, all: list.length, rent: r0(median(whole.map((x) => x.rent))), perPing: perPing(whole), districts, recent };
+  return { n: whole.length, all: list.length, rent: r0(median(whole.map((x) => x.rent))), perPing: perPing(whole), districts };
 }
 
 function summarise(list) {
   return { n: list.length, unit: r1(median(list.map((x) => x.unit))), total: r0(median(list.map((x) => x.total))) };
 }
 
-function build(dir) {
-  const files = readdirSync(dir);
-  const cities = [];
-  for (const [code, name] of Object.entries(CITIES)) {
-    const sales = readSales(dir, `${code}_lvr_land_a.csv`);
-    const presale = readSales(dir, `${code}_lvr_land_b.csv`);
-    const rents = readRents(dir, `${code}_lvr_land_c.csv`);
-    if (!sales.length && !presale.length) continue;
-    const byDist = new Map();
-    for (const s of sales) (byDist.get(s.dist) ?? byDist.set(s.dist, []).get(s.dist)).push(s);
-    const districts = [...byDist]
-      .map(([d, l]) => ({ name: d, ...summarise(l) }))
-      .filter((d) => d.n >= 1)
-      .sort((a, b) => b.n - a.n);
-    const seen = new Map();
-    const recent = [...sales]
-      .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
-      .filter((s, i) => {
-        const k = (seen.get(s.dist) ?? 0) + 1;
-        seen.set(s.dist, k);
-        return i < RECENT || k <= PER_DIST;
-      })
-      .map((s) => [s.date, s.dist, s.addr.replace(name, ''), s.type, r0(s.total), r1(s.unit), r1(s.ping), s.floor, s.floors, s.rooms || null, s.built]);
-    cities.push({ code, name, ...summarise(sales), presale: presaleOf(presale, name), rent: rentOf(rents, name), districts, recent });
+/** Read every dir's files for one city and kind, keeping one copy of each record (by 編號). */
+function pooled(dirs, file, read) {
+  const out = [];
+  const ids = new Set();
+  for (const dir of dirs) {
+    for (const x of read(dir, file)) {
+      const k = x.id || `${x.date}|${x.addr}|${x.total ?? x.rent}|${x.floor}`;
+      if (ids.has(k)) continue;
+      ids.add(k);
+      out.push(x);
+    }
   }
-  if (cities.length < 6) throw new Error(`only ${cities.length} cities parsed from ${files.length} files`);
+  return out;
+}
+
+const daysAgo = (d) => new Date(Date.now() + 8 * 3600e3 - d * 86400e3).toISOString().slice(0, 10);
+
+/** Medians for one window of deals. */
+function windowStats(sales, presale, rents, name) {
+  const byDist = new Map();
+  for (const s of sales) (byDist.get(s.dist) ?? byDist.set(s.dist, []).get(s.dist)).push(s);
+  const districts = [...byDist].map(([d, l]) => ({ name: d, ...summarise(l) })).sort((a, b) => b.n - a.n);
+  return { ...summarise(sales), districts, presale: presaleOf(presale, name), rent: rentOf(rents, name) };
+}
+
+function build(dirs) {
+  const cities = [];
+  const from3 = daysAgo(92);
+  const from12 = daysAgo(366);
+  let files = 0;
+  for (const [code, name] of Object.entries(CITIES)) {
+    const sales = pooled(dirs, `${code}_lvr_land_a.csv`, readSales).filter((x) => x.date >= from12);
+    const presale = pooled(dirs, `${code}_lvr_land_b.csv`, readSales).filter((x) => x.date >= from12);
+    const rents = pooled(dirs, `${code}_lvr_land_c.csv`, readRents).filter((x) => x.date >= from12);
+    files += sales.length + presale.length + rents.length;
+    if (!sales.length && !presale.length) continue;
+    const in3 = (x) => x.date >= from3;
+    const m3 = windowStats(sales.filter(in3), presale.filter(in3), rents.filter(in3), name);
+    const y1 = windowStats(sales, presale, rents, name);
+    // Newest deals (from the last 12 months), at least a few per district.
+    const recent = newestList(sales, RECENT, PER_DIST).map((s) => [s.date, s.dist, s.addr.replace(name, ''), s.type, r0(s.total), r1(s.unit), r1(s.ping), s.floor, s.floors, s.rooms || null, s.built]);
+    const presaleRecent = newestList(presale, 30, 8).map((s) => [s.date, s.dist, s.project || s.addr.replace(name, ''), r0(s.total), r1(s.unit), r1(s.ping), s.floor, s.rooms || null]);
+    const rentRecent = newestList(rents, 30, 8).map((s) => [s.date, s.dist, s.addr.replace(name, ''), s.form || s.type, r0(s.rent), r1(s.ping), s.floor, s.rooms || null]);
+    cities.push({
+      code, name,
+      n: m3.n, unit: m3.unit, total: m3.total, districts: m3.districts,
+      presale: { ...m3.presale, recent: presaleRecent },
+      rent: { ...m3.rent, recent: rentRecent },
+      recent,
+      y1: { n: y1.n, unit: y1.unit, total: y1.total, districts: y1.districts, presale: y1.presale, rent: y1.rent },
+    });
+  }
+  if (cities.length < 6) throw new Error(`only ${cities.length} cities parsed (${files} records)`);
   const dates = cities.flatMap((c) => c.recent.map((r) => r[0])).sort();
-  return { cities, latest: dates.at(-1) ?? null };
+  return { cities, latest: dates.at(-1) ?? null, from3, from12 };
+}
+
+/** ROC season ids, newest first: 115S4, 115S3, … */
+function seasons(n) {
+  const now = new Date(Date.now() + 8 * 3600e3);
+  let y = now.getUTCFullYear() - 1911;
+  let q = Math.floor(now.getUTCMonth() / 3) + 1;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    out.push(`${y}S${q}`);
+    if (--q === 0) { q = 4; y--; }
+  }
+  return out;
+}
+
+function fetchZip(url, dir) {
+  const zip = join(dir, 'lvr.zip');
+  execFileSync('curl', ['-fsSL', '--retry', '3', '--max-time', '300', '-A', 'Mozilla/5.0 (rate-data updater)', '-o', zip, url], { stdio: 'inherit' });
+  execFileSync('unzip', ['-q', '-o', zip, '-d', dir], { stdio: 'inherit' });
 }
 
 function main() {
-  let dir = process.argv[2];
-  if (!dir) {
-    dir = mkdtempSync(join(tmpdir(), 'lvr-'));
-    const zip = join(dir, 'lvr.zip');
-    execFileSync('curl', ['-fsSL', '--retry', '3', '--max-time', '300', '-A', 'Mozilla/5.0 (rate-data updater)', '-o', zip, ZIP], { stdio: 'inherit' });
-    execFileSync('unzip', ['-q', '-o', zip, '-d', dir], { stdio: 'inherit' });
+  let dirs = process.argv.slice(2);
+  if (!dirs.length) {
+    const cur = mkdtempSync(join(tmpdir(), 'lvr-'));
+    fetchZip(ZIP, cur); // the current period is required
+    dirs = [cur];
+    for (const season of seasons(SEASONS)) {
+      const d = mkdtempSync(join(tmpdir(), `lvr-${season}-`));
+      try {
+        fetchZip(SEASON_ZIP(season), d);
+        dirs.push(d);
+        console.log('season', season, 'ok');
+      } catch {
+        console.log('season', season, 'not available');
+      }
+    }
   }
-  const { cities, latest } = build(dir);
+  const { cities, latest, from3, from12 } = build(dirs);
   let prev = null;
   try { prev = JSON.parse(readFileSync(OUT, 'utf8')); } catch {}
   // A new release is spotted by its contents changing; then each city's median is added to history.
@@ -250,7 +320,8 @@ function main() {
     asOf: prev?.sig === sig ? prev.asOf : today,
     latest,
     sig,
-    source: '內政部不動產交易實價查詢服務網 開放資料（本期）',
+    source: '內政部不動產交易實價查詢服務網 開放資料（本期及近季）',
+    windows: { m3: from3, y1: from12 },
     unit: '萬元/坪',
     recentColumns: ['date', 'district', 'address', 'type', 'total', 'unit', 'ping', 'floor', 'floors', 'rooms', 'built'],
     presaleColumns: { projects: ['project', 'district', 'n', 'unit', 'total', 'latest'], recent: ['date', 'district', 'project', 'total', 'unit', 'ping', 'floor', 'rooms'] },
@@ -260,7 +331,7 @@ function main() {
   };
   writeFileSync(OUT, JSON.stringify(out));
   const tp = cities.find((c) => c.code === 'a');
-  console.log('presale', tp?.presale.n, tp?.presale.projects.slice(0, 2), 'rent', tp?.rent.n, tp?.rent.rent, tp?.rent.perPing, tp?.rent.recent[0]);
+  console.log('臺北 3m sales', tp?.n, tp?.unit, 'presale', tp?.presale.n, 'rent', tp?.rent.n, tp?.rent.rent, '| 1y sales', tp?.y1.n, tp?.y1.unit, 'presale', tp?.y1.presale.n, 'rent', tp?.y1.rent.n, '| recent', tp?.recent.length, tp?.presale.recent.length, tp?.rent.recent.length);
   console.log('tw_property', cities.length, 'cities, latest', latest, prev?.sig === sig ? '(unchanged)' : '(new release)');
 }
 
