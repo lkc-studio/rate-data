@@ -131,8 +131,12 @@ function readSales(dir, file) {
 /** Residential rentals: monthly rent (元), area, rental form (整層住家, 獨立套房…). */
 function readRents(dir, file) {
   const path = join(dir, file);
-  if (!existsSync(path)) return [];
+  if (!existsSync(path)) {
+    if (file.startsWith('a_')) console.log('rent file missing', file, readdirSync(dir).filter((f) => f.startsWith('a_')).join(' '));
+    return [];
+  }
   const rows = parseCsv(readFileSync(path, 'utf8').replace(/^﻿/, ''));
+  if (file.startsWith('a_')) console.log('rent', file, rows.length, 'rows; header', rows[0]?.join('|'), '; sample', rows[2]?.join('|'));
   if (rows.length < 3) return [];
   const h = rows[0].map((s) => s.trim());
   const col = (...names) => names.map((n) => h.indexOf(n)).find((i) => i >= 0) ?? -1;
