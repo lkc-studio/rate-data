@@ -131,12 +131,8 @@ function readSales(dir, file) {
 /** Residential rentals: monthly rent (元), area, rental form (整層住家, 獨立套房…). */
 function readRents(dir, file) {
   const path = join(dir, file);
-  if (!existsSync(path)) {
-    if (file.startsWith('a_')) console.log('rent file missing', file, readdirSync(dir).filter((f) => f.startsWith('a_')).join(' '));
-    return [];
-  }
+  if (!existsSync(path)) return [];
   const rows = parseCsv(readFileSync(path, 'utf8').replace(/^﻿/, ''));
-  if (file.startsWith('a_')) console.log('rent', file, rows.length, 'rows; header', rows[0]?.join('|'), '; sample', rows[2]?.join('|'));
   if (rows.length < 3) return [];
   const h = rows[0].map((s) => s.trim());
   const col = (...names) => names.map((n) => h.indexOf(n)).find((i) => i >= 0) ?? -1;
@@ -152,10 +148,10 @@ function readRents(dir, file) {
     const target = r[C.target] ?? '';
     const use = r[C.use] ?? '';
     const type = r[C.type] ?? '';
-    if (target && !target.includes('建物')) continue;
+    if (target && !/建物|房屋/.test(target)) continue; // rentals say 租賃房屋
     if (use && !use.includes('住')) continue;
     if (/車位|工廠|廠辦|倉庫|店面|辦公/.test(type)) continue;
-    if (/親友|員工|特殊關係/.test(r[C.note] ?? '')) continue;
+    if (/親友|員工|特殊關係|店面|辦公/.test(r[C.note] ?? '')) continue;
     const rent = num(r[C.total]);
     const date = rocDate(r[C.date]);
     const ping = num(r[C.area]) * PING;
