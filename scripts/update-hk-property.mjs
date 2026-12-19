@@ -1,6 +1,8 @@
 // Hong Kong property data from official free sources → data/hk_property.json.
 //  • Rating and Valuation Department 7.3.csv: domestic sale-and-purchase agreements each month,
 //    first-hand (Primary) vs second-hand (Secondary), number and total consideration (HK$ million).
+//  • Rating and Valuation Department 1.4M.csv / 1.3M.csv: territory-wide private domestic price and
+//    rental indices (1999 = 100), all classes, monthly; P marks provisional figures.
 //  • Housing Authority open data: every flat sold in each Home Ownership Scheme (居屋) and Green Form
 //    Subsidised Home Ownership Scheme (綠置居) sale exercise, with date, estate, floor, area and price.
 // Each source is optional: if one fails, the previous file's part is kept.
@@ -46,6 +48,40 @@ async function sales() {
   if (rows.length < 100) throw new Error(`7.3.csv: only ${rows.length} rows`);
   rows.sort((a, b) => (a[0] < b[0] ? -1 : 1));
   return { columns: ['month', 'primaryN', 'primaryV', 'secondaryN', 'secondaryV'], unitV: 'HK$ million', rows: rows.slice(-60) };
+}
+
+
+// ---- Price and rental indices, all classes (RVD) ----
+async function indexSeries(file) {
+  const text = await (await get(`https://www.rvd.gov.hk/datagovhk/${file}`)).text();
+  // Split on commas outside quotes: headers such as "Classes A, B & C" hold commas.
+  const cells = (l) => (l.match(/("([^"]|"")*"|[^,]*)(,|$)/g) ?? []).map((x) => x.replace(/,$/, '').trim().replace(/^"|"$/g, '').replace(/""/g, '"'));
+  const lines = text.split(/\r?\n/).map(cells);
+  const head = lines.find((c) => /^month$/i.test(c[0] ?? ''));
+  if (!head) throw new Error(`${file}: header not found`);
+  const col = head.findIndex((h) => /^all classes$/i.test(h));
+  if (col < 0) throw new Error(`${file}: "All Classes" column not found`);
+  const map = new Map();
+  for (const c of lines) {
+    const m = /^(\d{2})-(\d{4})$/.exec(c[0] ?? '');
+    if (!m) continue;
+    const v = num(c[col]);
+    if (Number.isFinite(v)) map.set(`${m[2]}-${m[1]}`, { v, p: /P/i.test(c[col + 1] ?? '') });
+  }
+  if (map.size < 100) throw new Error(`${file}: only ${map.size} rows`);
+  return map;
+}
+async function indices() {
+  const price = await indexSeries('1.4M.csv');
+  let rent = new Map();
+  try {
+    rent = await indexSeries('1.3M.csv');
+  } catch (e) {
+    console.warn(String(e));
+  }
+  const months = [...price.keys()].sort().slice(-120);
+  const rows = months.map((m) => [m, price.get(m).v, rent.get(m)?.v ?? null, price.get(m).p || !!rent.get(m)?.p ? 1 : 0]);
+  return { columns: ['month', 'price', 'rent', 'provisional'], base: '1999 = 100', rows };
 }
 
 // ---- 居屋 / 綠置居 transactions (Housing Authority) ----
@@ -139,13 +175,20 @@ async function scheme(s) {
   return null;
 }
 
-const out = { asOf: new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10), source: '差餉物業估價署 7.3 住宅買賣；房屋委員會 居屋及綠置居成交（開放數據）' };
+const out = { asOf: new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10), source: '差餉物業估價署 7.3 住宅買賣、1.3M/1.4M 租金及售價指數；房屋委員會 居屋及綠置居成交（開放數據）' };
 try {
   out.sales = await sales();
   console.log('sales', out.sales.rows.at(-1));
 } catch (e) {
   console.warn(String(e));
   out.sales = old?.sales ?? null;
+}
+try {
+  out.index = await indices();
+  console.log('index', out.index.rows.at(-1));
+} catch (e) {
+  console.warn(String(e));
+  out.index = old?.index ?? null;
 }
 const schemes = [];
 for (const s of SCHEMES) {
@@ -158,6 +201,6 @@ for (const s of SCHEMES) {
 }
 console.log('schemes', schemes.map((s) => `${s.id}:${s.n}`).join(' '));
 out.subsidised = schemes.length ? { recentColumns: ['date', 'estate', 'block', 'floor', 'flat', 'sqft', 'price'], schemes: schemes.sort((a, b) => b.year - a.year || a.kind.localeCompare(b.kind)) } : old?.subsidised ?? null;
-if (!out.sales && !out.subsidised) throw new Error('no Hong Kong property data');
+if (!out.sales && !out.subsidised && !out.index) throw new Error('no Hong Kong property data');
 await writeFile(OUT, JSON.stringify(out));
 console.log('hk_property written');
