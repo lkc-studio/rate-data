@@ -15,6 +15,7 @@ on:
       - 'scripts/update-data.mjs'
       - 'scripts/update-stocks.mjs'
       - 'scripts/update-hk.mjs'
+      - 'scripts/update-rate-cycles.mjs'
       - '.github/workflows/update-data.yml'
 permissions:
   contents: write
@@ -37,11 +38,17 @@ jobs:
         continue-on-error: true
         env:
           MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
+      - name: Rate cycles vs property (FEDFUNDS, 中原 CCL, RVD)
+        run: node scripts/update-rate-cycles.mjs
+        continue-on-error: true
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
       - run: |
           git config user.name "data-bot"
           git config user.email "data-bot@users.noreply.github.com"
           git add data/feed.json data/stocks.json data/tw_all.json data/us_all.json data/us_names.json data/crypto.json data/tw_extra.json
           git add data/hk_all.json 2>/dev/null || true
+          git add data/rate_cycles.json 2>/dev/null || true
           git diff --cached --quiet && exit 0
           git commit -m "data: daily update"
           for i in 1 2 3; do git pull --rebase -X theirs && git push && break; sleep 5; done
