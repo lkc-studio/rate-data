@@ -244,6 +244,37 @@ async function sp500(key) {
   return { asOf: last.iso, currency: 'USD', source: 'Massive grouped daily bars; list: datasets/s-and-p-500-companies', rows };
 }
 
+/**
+ * Nasdaq-100: members and their ICB industry from Wikipedia's "List of NASDAQ-100 companies" (CC BY-SA, kept
+ * current through the December reconstitution and ad-hoc changes), priced with the same grouped daily bars as the S&P 500.
+ */
+async function nasdaq100(key) {
+  const res = await fetch('https://en.wikipedia.org/w/index.php?title=List_of_NASDAQ-100_companies&action=raw', {
+    headers: { 'User-Agent': 'rate-data/1.0 (https://github.com/lkc-studio/rate-data)' },
+  });
+  if (!res.ok) throw new Error(`Nasdaq-100 list: HTTP ${res.status}`);
+  const text = await res.text();
+  const table = text.slice(text.indexOf('id="constituents"'));
+  const members = [];
+  for (const line of table.slice(0, table.indexOf('\n|}')).split('\n')) {
+    // | ADBE || [[Adobe Inc.]] || {{ISIN|…}} || Technology || Software
+    const m = /^\|\s*([A-Z.]{1,6})\s*\|\|\s*(.+?)\s*\|\|\s*.*?\|\|\s*([^|]+?)\s*\|\|/.exec(line);
+    if (!m) continue;
+    const name = m[2].replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, '$1').replace(/\s*\((company)\)/i, '').trim();
+    members.push({ code: m[1], name, sector: m[3] });
+  }
+  if (members.length < 95) throw new Error(`Nasdaq-100 list: only ${members.length} members parsed`);
+  const [last, prev] = await usDays(key);
+  const rows = [];
+  for (const m of members) {
+    const b = last.bars.get(m.code);
+    if (!b) continue;
+    rows.push({ code: m.code, name: m.name, sector: m.sector, open: b.o, high: b.h, low: b.l, close: b.c, prev: prev?.bars.get(m.code)?.c ?? null, volume: b.v });
+  }
+  if (rows.length < 90) throw new Error(`Nasdaq-100: only ${rows.length} rows matched`);
+  return { asOf: last.iso, currency: 'USD', source: 'Massive grouped daily bars; list: Wikipedia (CC BY-SA)', rows };
+}
+
 /** Names and types of active US stocks and ETFs, refreshed weekly (paged reference API, 5 calls a minute). */
 async function usNames(key) {
   const file = new URL('../data/us_names.json', import.meta.url);
@@ -442,6 +473,12 @@ else if (process.env.MASSIVE_API_KEY) {
     console.log('S&P 500:', out.indexes.sp500.rows.length, out.indexes.sp500.asOf);
   } catch (e) {
     console.warn(String(e), '— keeping previous S&P 500');
+  }
+  try {
+    out.indexes.ndx = await nasdaq100(process.env.MASSIVE_API_KEY);
+    console.log('Nasdaq-100:', out.indexes.ndx.rows.length, out.indexes.ndx.asOf);
+  } catch (e) {
+    console.warn(String(e), '— keeping previous Nasdaq-100');
   }
   try {
     await writeAll('us_all', await usAll(process.env.MASSIVE_API_KEY));
