@@ -1,0 +1,13 @@
+name: probe-update
+on:
+  push:
+    branches: [tw-homes-dev]
+    paths: ['.github/workflows/probe-update.yml']
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          P=b16c33cf-ac40-481e-866e-13668dfe2e19
+          for ch in "-H expo-channel-name:main" ""; do for u in "https://u.expo.dev/$P" "https://u.expo.dev/$P?channel-name=main&runtime-version=exposdk:58.0.0&platform=ios"; do
+          echo "== $ch $u"; curl -s -i "$u" $ch -H 'expo-platform: ios' -H 'expo-runtime-version: exposdk:58.0.0' -H 'expo-protocol-version: 1' -H 'accept: multipart/mixed,application/expo+json,application/json' | tr -d '\r' | grep -aoE '^HTTP.*|"id":"[^"]*"|"createdAt":"[^"]*"|"message":"[^"]*"|"branchName":"[^"]*"|^cache-control.*' | head -8; done; done
