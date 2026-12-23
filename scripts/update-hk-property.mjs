@@ -5,6 +5,8 @@
 //    rental indices (1999 = 100), all classes, monthly; P marks provisional figures.
 //  • Housing Authority open data: every flat sold in each Home Ownership Scheme (居屋) and Green Form
 //    Subsidised Home Ownership Scheme (綠置居) sale exercise, with date, estate, floor, area and price.
+//  • Address Lookup Service (Digital Policy Office, als.gov.hk): each estate's position for the app's map, kept in
+//    data/hk_estate_geo.json so every estate is looked up once.
 // Each source is optional: if one fails, the previous file's part is kept.
 import { readFile, writeFile } from 'node:fs/promises';
 
@@ -200,7 +202,65 @@ for (const s of SCHEMES) {
   }
 }
 console.log('schemes', schemes.map((s) => `${s.id}:${s.n}`).join(' '));
+// ---- Estate positions (Address Lookup Service), for the map ----
+const GEO = new URL('../data/hk_estate_geo.json', import.meta.url);
+const inHK = (lat, lng) => lat > 22.13 && lat < 22.57 && lng > 113.82 && lng < 114.45;
+/** First pair of Latitude / Longitude values anywhere inside an ALS suggestion. */
+function latLng(o) {
+  if (!o || typeof o !== 'object') return null;
+  if ('Latitude' in o && 'Longitude' in o) {
+    const lat = Number(o.Latitude);
+    const lng = Number(o.Longitude);
+    return Number.isFinite(lat) && Number.isFinite(lng) ? [lat, lng] : null;
+  }
+  for (const v of Object.values(o)) {
+    const r = latLng(v);
+    if (r) return r;
+  }
+  return null;
+}
+async function geocode(names) {
+  let cache = {};
+  try {
+    cache = JSON.parse(await readFile(GEO, 'utf8'));
+  } catch {}
+  const found = {};
+  const missed = [];
+  let asked = 0;
+  let answered = 0;
+  for (const name of names) {
+    if (name in cache || asked >= 120) continue;
+    asked++;
+    try {
+      const res = await fetch(`https://www.als.gov.hk/lookup?q=${encodeURIComponent(name)}&n=5`, { headers: { ...UA, accept: 'application/json' } });
+      if (!res.ok) throw new Error(`ALS HTTP ${res.status}`);
+      const j = await res.json();
+      answered++;
+      // Only a suggestion that names the estate counts; the rest are near matches elsewhere.
+      const hit = (j?.SuggestedAddress ?? []).map((s) => (JSON.stringify(s).includes(name) ? latLng(s) : null)).find((g) => g && inHK(g[0], g[1]));
+      if (hit) found[name] = [Number(hit[0].toFixed(5)), Number(hit[1].toFixed(5))];
+      else missed.push(name);
+    } catch (e) {
+      console.warn('geo', name, String(e));
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  Object.assign(cache, found);
+  // Remember misses only when some lookups worked, so a change in the service's answer can't mark every estate as unknown.
+  if (Object.keys(found).length) for (const name of missed) cache[name] = null;
+  console.log('geo', `asked ${asked}, answered ${answered}, found ${Object.keys(found).length}, missed ${missed.length}`, missed.slice(0, 10).join(' '));
+  await writeFile(GEO, JSON.stringify(cache, null, 1) + '\n');
+  return Object.fromEntries(names.filter((n) => cache[n]).map((n) => [n, cache[n]]));
+}
+
 out.subsidised = schemes.length ? { recentColumns: ['date', 'estate', 'block', 'floor', 'flat', 'sqft', 'price'], schemes: schemes.sort((a, b) => b.year - a.year || a.kind.localeCompare(b.kind)) } : old?.subsidised ?? null;
 if (!out.sales && !out.subsidised && !out.index) throw new Error('no Hong Kong property data');
+try {
+  const names = [...new Set((out.subsidised?.schemes ?? []).flatMap((s) => s.estates.map((e) => e.name)))];
+  out.geo = await geocode(names);
+} catch (e) {
+  console.warn(String(e));
+  if (old?.geo) out.geo = old.geo;
+}
 await writeFile(OUT, JSON.stringify(out));
 console.log('hk_property written');

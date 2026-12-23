@@ -1,5 +1,6 @@
 # Taiwan 實價登錄 (actual price registration) → data/tw_property.json, and Hong Kong official property data
-# (RVD first/second-hand sales, Housing Authority 居屋/綠置居 transactions) → data/hk_property.json.
+# (RVD first/second-hand sales, Housing Authority 居屋/綠置居 transactions, estate positions from the Address Lookup
+# Service) → data/hk_property.json and data/hk_estate_geo.json.
 # The Ministry of the Interior publishes a new period on the 1st, 11th and 21st; this checks daily
 # at 10:23 Taipei time and only commits when the file changed.
 name: update-property
@@ -32,6 +33,7 @@ jobs:
           git config user.email "data-bot@users.noreply.github.com"
           git add data/tw_property.json
           git add data/hk_property.json 2>/dev/null || true
+          git add data/hk_estate_geo.json 2>/dev/null || true
           git diff --cached --quiet && exit 0
           git commit -m "data: Taiwan and Hong Kong property"
           for i in 1 2 3; do git pull --rebase -X theirs && git push && break; sleep 5; done
