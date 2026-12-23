@@ -6,6 +6,7 @@
  * Everything is open government data under 政府資料開放授權條款第 1 版:
  *  - 實價登錄 (Ministry of the Interior): _a.csv sales, _b.csv pre-sales, _c.csv rentals, one file per city;
  *  - 建物所有權登記 (data.gov.tw 13898): buildings registered for the first time and transferred by sale, per city and month.
+ *  - 公寓大廈管理組織報備清冊 (eight cities): community names, see tw-communities.mjs.
  *
  * OUTDIR gets summary.json, city/<code>.json and deals/<code>/<district no>.json. The workflow publishes them as a
  * single-commit branch (tw-homes), so the many small files never build up history on main.
@@ -18,6 +19,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { loadRegisters, nameHomes } from './tw-communities.mjs';
 
 const [OUT, PREV] = process.argv.slice(2);
 if (!OUT) throw new Error('usage: update-tw-homes.mjs OUTDIR [PREVDIR]');
@@ -127,7 +129,7 @@ function readRows(dir, file, rent) {
     if (!date || !total || date > today) continue;
     const row = {
       date, dist: at(r, 'dist'), addr: halfWidth(at(r, 'addr')), type: typeOf(type), ping, floor: at(r, 'floor').split('，')[0], floors: at(r, 'floors'),
-      rooms: num(at(r, 'rooms')), project: halfWidth(at(r, 'project')), id: at(r, 'id'),
+      rooms: num(at(r, 'rooms')), project: halfWidth(at(r, 'project')), id: at(r, 'id'), day: builtDate(at(r, 'built')),
     };
     if (rent) {
       if (total < 1000 || total > 2_000_000) continue;
@@ -257,6 +259,8 @@ for (const s of missing.slice(0, 1)) {
 // Months from here on are complete enough in this run's files to replace the stored ones.
 const since = nSeasons > 6 ? '2000-01' : from12.slice(0, 7);
 
+const registers = await loadRegisters(parseCsv, CITIES, (code) => (PREV ? readPrev(`communities/${code}.json`) : null));
+const named = {};
 const all = { S: [], P: [], R: [] };
 const cities = [];
 let latest = '';
@@ -265,6 +269,11 @@ for (const [code, name] of Object.entries(CITIES)) {
   if (S.length + P.length === 0) continue;
   const old = PREV ? readPrev(`city/${code}.json`) : null;
   const yS = S.filter((x) => x.date >= from12), yP = P.filter((x) => x.date >= from12);
+  if (registers[code]) {
+    write(`communities/${code}.json`, registers[code]);
+    named[code] = nameHomes(registers[code], name, [...yS, ...R]);
+    console.log('named', name, JSON.stringify(named[code]));
+  }
   const g = { S: group(yS, (x) => x.dist), P: group(yP, (x) => x.dist), R: group(R, (x) => x.dist) };
   const names = [...new Set([...g.S.keys(), ...g.P.keys(), ...g.R.keys()])].filter(Boolean)
     .sort((a, b) => (g.S.get(b)?.length ?? 0) - (g.S.get(a)?.length ?? 0) || a.localeCompare(b));
@@ -274,12 +283,12 @@ for (const [code, name] of Object.entries(CITIES)) {
     const s = g.S.get(d) ?? [], p = g.P.get(d) ?? [], r = g.R.get(d) ?? [];
     write(`deals/${code}/${i}.json`, {
       name: d,
-      // [date, address, type, total 萬, 萬/坪, 坪, floor, floors, rooms, built year, 1 = 新成屋, 1 = with parking]
-      sales: s.sort(newest).map((x) => [x.date, strip(x.addr, d), x.type, r0(x.total), r1(x.unit), r1(x.ping), x.floor, x.floors, x.rooms || 0, x.built, isNew(x) ? 1 : 0, x.park ? 1 : 0]),
+      // [date, address, type, total 萬, 萬/坪, 坪, floor, floors, rooms, built year, 1 = 新成屋, 1 = with parking, community]
+      sales: s.sort(newest).map((x) => [x.date, strip(x.addr, d), x.type, r0(x.total), r1(x.unit), r1(x.ping), x.floor, x.floors, x.rooms || 0, x.built, isNew(x) ? 1 : 0, x.park ? 1 : 0, ...(x.com ? [x.com] : [])]),
       // [date, project or address, type, total 萬, 萬/坪, 坪, floor, rooms]
       pre: p.sort(newest).map((x) => [x.date, x.project || strip(x.addr, d), x.type, r0(x.total), r1(x.unit), r1(x.ping), x.floor, x.rooms || 0]),
-      // [date, address, form or type, NT$ a month, 坪, floor, rooms]
-      rents: r.sort(newest).map((x) => [x.date, strip(x.addr, d), x.form || x.type, r0(x.rent), r1(x.ping), x.floor, x.rooms || 0]),
+      // [date, address, form or type, NT$ a month, 坪, floor, rooms, community]
+      rents: r.sort(newest).map((x) => [x.date, strip(x.addr, d), x.form || x.type, r0(x.rent), r1(x.ping), x.floor, x.rooms || 0, ...(x.com ? [x.com] : [])]),
     });
     return { name: d, ...windows(s, p, r) };
   });
@@ -341,6 +350,8 @@ const summary = {
   nation: { ...windows(yS, all.P.filter((x) => x.date >= from12), all.R), types: [...group(yS, (x) => x.type)].map(([k, l]) => [k, ...sale(l)]).filter((x) => x[0] !== '其他').sort((a, b) => b[1] - a[1]), ages: ageBands(yS), bands: bands(yS) },
   series: mergeSeries(prevSummary?.series, monthly(all.S, all.P), since),
   cities, registrations,
+  // Cities whose records carry community names
+  communities: Object.keys(named),
 };
 write('summary.json', summary);
 console.log('nation', JSON.stringify(summary.nation.m3), 'months', summary.series.length, summary.series[0], summary.series.at(-2), 'latest', latest);
