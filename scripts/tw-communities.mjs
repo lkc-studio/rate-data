@@ -82,6 +82,14 @@ export function title(s) {
   return n;
 }
 
+/** Some registers note the chairperson's (主委) home beside the building's address. That is about a person: drop the note, and the floor of an address so marked. */
+export function place(s) {
+  const a = clean(s);
+  if (!/主委|主任委員/.test(a)) return a;
+  const b = a.split(/[(（]|主委|主任委員/)[0];
+  return /^.*號(?:之\d+)?/.exec(b)?.[0] ?? b;
+}
+
 const decode = (buf) => {
   const u = new TextDecoder('utf-8').decode(buf);
   const bad = (u.match(/\uFFFD/g) ?? []).length;
@@ -117,7 +125,7 @@ export async function loadRegisters(parseCsv, cities, prev) {
         const D = at(s.dist), N = at(s.name), A = at(s.addr);
         if (N < 0 || A < 0) throw new Error(`columns ${h.join(',')}`);
         sizes.push(rows.length);
-        for (const r of rows.slice(1)) if (r[N]?.trim() && r[A]?.trim()) list.push([(D >= 0 ? r[D] ?? '' : '').trim(), title(r[N]), clean(r[A]).slice(0, 80)]);
+        for (const r of rows.slice(1)) if (r[N]?.trim() && r[A]?.trim()) list.push([(D >= 0 ? r[D] ?? '' : '').trim(), title(r[N]), place(r[A]).slice(0, 80)]);
       }
       const uniq = [...new Map(list.filter((x) => x[1]).map((x) => [x.join('|'), x])).values()];
       if (uniq.length < 50) throw new Error(`only ${uniq.length} entries`);
@@ -126,7 +134,7 @@ export async function loadRegisters(parseCsv, cities, prev) {
     } catch (e) {
       const old = prev(code);
       console.warn('communities', cities[code], 'failed:', String(e).slice(0, 200), String(e.cause?.code ?? e.cause ?? ''), old ? 'kept previous' : 'none');
-      if (old) out[code] = old;
+      if (old) out[code] = old.map(([d, n, a]) => [d, n, place(a)]);
     }
   }
   return out;
