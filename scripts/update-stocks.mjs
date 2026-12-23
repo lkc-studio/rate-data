@@ -275,6 +275,37 @@ async function nasdaq100(key) {
   return { asOf: last.iso, currency: 'USD', source: 'Massive grouped daily bars; list: Wikipedia (CC BY-SA)', rows };
 }
 
+/**
+ * PHLX Semiconductor (SOX): 30 members, reconstituted once a year after the third Friday of September
+ * (kept here by hand — last checked after the 21 Sep 2026 reconstitution), priced from Massive grouped daily bars.
+ * Sector is the part of the chip chain each company works in.
+ */
+const SOX = [
+  ['NVDA', 'NVIDIA', 'Chip design'], ['AVGO', 'Broadcom', 'Chip design'], ['AMD', 'AMD', 'Chip design'], ['QCOM', 'Qualcomm', 'Chip design'],
+  ['MRVL', 'Marvell', 'Chip design'], ['ARM', 'Arm Holdings', 'Chip design'], ['MPWR', 'Monolithic Power', 'Chip design'], ['ALAB', 'Astera Labs', 'Chip design'],
+  ['CRDO', 'Credo Technology', 'Chip design'], ['MTSI', 'MACOM', 'Chip design'], ['LSCC', 'Lattice Semiconductor', 'Chip design'], ['SITM', 'SiTime', 'Chip design'],
+  ['TXN', 'Texas Instruments', 'Analog & embedded'], ['ADI', 'Analog Devices', 'Analog & embedded'], ['NXPI', 'NXP Semiconductors', 'Analog & embedded'],
+  ['ON', 'onsemi', 'Analog & embedded'], ['MCHP', 'Microchip Technology', 'Analog & embedded'],
+  ['MU', 'Micron Technology', 'Memory'],
+  ['INTC', 'Intel', 'Foundry & manufacturing'], ['TSM', 'TSMC (ADR)', 'Foundry & manufacturing'], ['GFS', 'GlobalFoundries', 'Foundry & manufacturing'],
+  ['TSEM', 'Tower Semiconductor', 'Foundry & manufacturing'], ['COHR', 'Coherent', 'Foundry & manufacturing'],
+  ['AMAT', 'Applied Materials', 'Equipment & materials'], ['LRCX', 'Lam Research', 'Equipment & materials'], ['KLAC', 'KLA', 'Equipment & materials'],
+  ['ASML', 'ASML (ADR)', 'Equipment & materials'], ['TER', 'Teradyne', 'Equipment & materials'], ['ENTG', 'Entegris', 'Equipment & materials'],
+  ['Q', 'Qnity Electronics', 'Equipment & materials'],
+];
+
+async function sox(key) {
+  const [last, prev] = await usDays(key);
+  const rows = [];
+  for (const [code, name, sector] of SOX) {
+    const b = last.bars.get(code);
+    if (!b) continue;
+    rows.push({ code, name, sector, open: b.o, high: b.h, low: b.l, close: b.c, prev: prev?.bars.get(code)?.c ?? null, volume: b.v });
+  }
+  if (rows.length < 25) throw new Error(`SOX: only ${rows.length} rows matched`);
+  return { asOf: last.iso, currency: 'USD', source: 'Massive grouped daily bars; list: PHLX Semiconductor (Sep 2026)', rows };
+}
+
 /** Names and types of active US stocks and ETFs, refreshed weekly (paged reference API, 5 calls a minute). */
 async function usNames(key) {
   const file = new URL('../data/us_names.json', import.meta.url);
@@ -479,6 +510,12 @@ else if (process.env.MASSIVE_API_KEY) {
     console.log('Nasdaq-100:', out.indexes.ndx.rows.length, out.indexes.ndx.asOf);
   } catch (e) {
     console.warn(String(e), '— keeping previous Nasdaq-100');
+  }
+  try {
+    out.indexes.sox = await sox(process.env.MASSIVE_API_KEY);
+    console.log('SOX:', out.indexes.sox.rows.length, out.indexes.sox.asOf);
+  } catch (e) {
+    console.warn(String(e), '— keeping previous SOX');
   }
   try {
     await writeAll('us_all', await usAll(process.env.MASSIVE_API_KEY));
