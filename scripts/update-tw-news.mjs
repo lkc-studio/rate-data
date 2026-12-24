@@ -1,0 +1,112 @@
+#!/usr/bin/env node
+/**
+ * Official housing news for the free Taiwan housing app (hktw-free). Node 20+:  node scripts/update-tw-news.mjs OUTDIR
+ *
+ * Two sources, both under 政府資料開放授權條款第 1 版: the Ministry of the Interior's 新聞發布 (data.gov.tw 8650), kept when the title
+ * names a housing subject, and the Central Bank's own list of real-estate credit press releases. Titles and text are the
+ * agencies' own words, unchanged; pictures, attachments and the press contact's name and telephone are left out.
+ * Also the bank's own table of policy rates (央行貼放利率).
+ * OUTDIR gets index.json: { asOf, rates, items: [{ id, date, org, unit, title }] }, newest first, and
+ * text/<id>.json: the paragraphs of each release.
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const OUT = process.argv[2];
+if (!OUT) throw new Error('usage: update-tw-news.mjs OUTDIR');
+const YEARS = 2;
+const MOI = 'https://www.moi.gov.tw/';
+const CBC = 'https://www.cbc.gov.tw/tw/lp-4220-1';
+const HOUSING = /房|住宅|社宅|租屋|租金|租賃|包租|不動產|實價|預售|建案|建商|都更|都市更新|危老|老宅|公寓|大廈|地價|地籍|地政|新市鎮|容積|仲介|經紀業|購屋|屋主|成屋|電梯|建物|建築物|區段徵收|市地重劃/;
+/** Same words, other subjects (police, fire safety, temples), and party disputes over budgets. */
+const OTHER = /消防|警政|警察|詐騙集團|暖房|溫室|房間|毒|民防|防空|宗教|宮廟|民眾黨|立委|預算.*(?:刪|凍)|(?:刪|凍).*預算/;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function page(url) {
+  for (let i = 0; ; i++) {
+    try {
+      const r = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(40000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return await r.text();
+    } catch (e) {
+      if (i === 3) throw new Error(`${url}: ${e.message}`);
+      await sleep(3000 * (i + 1));
+    }
+  }
+}
+const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’', hellip: '…', mdash: '—', ndash: '–', middot: '·', bull: '•', times: '×', deg: '°', permil: '‰', ensp: ' ', emsp: ' ' };
+const decode = (s) => s.replace(/&(#x[\da-f]+|#\d+|\w+);/gi, (m, k) => (k[0] === '#' ? String.fromCodePoint(k[1].toLowerCase() === 'x' ? parseInt(k.slice(2), 16) : Number(k.slice(1))) : ENT[k] ?? m));
+const plain = (html) => decode(html.replace(/<[^>]*>/g, '')).replace(/[\s\u200b\ufeff]+/g, ' ').trim();
+const paragraphs = (html) =>
+  html.replace(/<(script|style)[\s\S]*?<\/\1>/gi, '').replace(/[\r\n]+/g, ' ')
+    .split(/<br\s*\/?>|<\/(?:p|div|li|tr|h\d)>/i).map((x) => plain(x.replace(/<\/t[dh]>/gi, '　'))).filter(Boolean);
+/** ROC "115-12-24" or "115.3.19" → "2026-12-24". */
+const roc = (s) => { const m = /(\d{2,3})[-.](\d{1,2})[-.](\d{1,2})/.exec(s); return m ? `${Number(m[1]) + 1911}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : ''; };
+const between = (s, a, b) => { const i = s.indexOf(a); if (i < 0) return ''; const j = s.indexOf(b, i); return s.slice(i + a.length, j < 0 ? undefined : j); };
+
+const today = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+const since = `${Number(today.slice(0, 4)) - YEARS}${today.slice(4)}`;
+
+async function ministry() {
+  const seen = new Map();
+  for (let p = 1; p <= 40; p++) {
+    const html = await page(`${MOI}News.aspx?n=4&sms=9009&page=${p}&PageSize=100`);
+    const rows = [...html.matchAll(/<tr>\s*<td[^>]*data-title="日期"[\s\S]*?<\/tr>/g)].map(([r]) => {
+      const c = [...r.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((x) => x[1]);
+      return { id: /[?&;]s=(\d+)/.exec(c[2])?.[1], date: roc(plain(c[0])), unit: plain(c[1]), title: plain(c[2]) };
+    }).filter((r) => r.id && r.date);
+    const fresh = rows.filter((r) => !seen.has(r.id));
+    fresh.forEach((r) => seen.set(r.id, r));
+    if (!fresh.length || rows.every((r) => r.date < since)) break;
+  }
+  const all = [...seen.values()].filter((r) => r.date >= since);
+  if (all.length < 100) throw new Error(`only ${all.length} ministry releases: the page has changed`);
+  const kept = all.filter((r) => HOUSING.test(r.title) && !OTHER.test(r.title) && !/警|消防|移民|役政|空中|宗教|秘書|會計|國家公園/.test(r.unit));
+  console.log(`ministry: ${all.length} since ${since}, ${kept.length} on housing`);
+  if (process.env.SHOW) all.filter((r) => !kept.includes(r) && /國土|地政|住宅|營建/.test(r.unit)).forEach((r) => console.log('LEFT', r.date, r.unit, r.title));
+  const out = [];
+  for (let i = 0; i < kept.length; i += 4) {
+    out.push(...(await Promise.all(kept.slice(i, i + 4).map(async (r) => {
+      const html = await page(`${MOI}News_Content.aspx?n=4&s=${r.id}`);
+      const text = paragraphs(between(html, '<div class="p">', '<div class="area-editor system-info"'));
+      return { id: `moi-${r.id}`, date: r.date, org: '內政部', unit: r.unit, title: r.title, text };
+    }))));
+    await sleep(150);
+  }
+  return out;
+}
+async function centralBank() {
+  const html = await page(`${CBC}-1-60.html`);
+  const rows = [...between(html, '<section class="lp">', '</section>').matchAll(/<a href="([^"]*\/cp-[^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((m) => ({ url: m[1], raw: plain(m[2]) }));
+  if (!rows.length) throw new Error('no central bank releases: the page has changed');
+  const out = [];
+  for (const r of rows) {
+    const date = roc(r.raw);
+    if (!date || date < since) continue;
+    const body = await page(r.url);
+    const text = paragraphs(between(body, '<section class="cp">', '</section>'));
+    out.push({ id: `cbc-${/cp-\d+-(\d+)/.exec(r.url)[1]}`, date, org: '中央銀行', unit: '', title: r.raw.replace(/^[\d.]+\s*/, '').replace(/^「([\s\S]*)」新聞稿$/, '$1'), text });
+  }
+  console.log(`central bank: ${out.length}`);
+  return out;
+}
+
+/** Every change of the bank's three policy rates: [effective date, 重貼現率, 擔保放款融通利率, 短期融通利率], newest first. */
+async function policyRates() {
+  const html = await page('https://www.cbc.gov.tw/tw/lp-640-1-1-60.html');
+  const rows = [...html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map((m) => [...m[1].matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/g)].map((x) => plain(x[1])))
+    .map((c) => [/(\d{4})\/(\d{1,2})\/(\d{1,2})/.exec(c[0] ?? ''), ...c.slice(1, 4).map(Number)])
+    .filter((c) => c[0] && c.length === 4 && c.slice(1).every((v) => v > 0 && v < 20))
+    .map(([d, ...v]) => [`${d[1]}-${d[2].padStart(2, '0')}-${d[3].padStart(2, '0')}`, ...v]);
+  if (rows.length < 20) throw new Error(`only ${rows.length} policy rates: the page has changed`);
+  console.log(`rates: ${rows.length}, ${JSON.stringify(rows.slice(0, 3))}`);
+  return rows.sort((a, b) => b[0].localeCompare(a[0]));
+}
+
+const rates = await policyRates();
+const items = [...(await ministry()), ...(await centralBank())].sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+const empty = items.filter((x) => !x.text.length);
+console.log(`${items.length} items, ${empty.length} without text`, empty.slice(0, 5).map((x) => x.id).join(' '));
+mkdirSync(join(OUT, 'text'), { recursive: true });
+for (const { id, text } of items) writeFileSync(join(OUT, 'text', `${id}.json`), JSON.stringify(text));
+writeFileSync(join(OUT, 'index.json'), JSON.stringify({ asOf: today, from: since, rates, items: items.map(({ text, ...x }) => x) }));
