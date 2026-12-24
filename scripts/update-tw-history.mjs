@@ -110,7 +110,7 @@ function readRows(dir, file, rent) {
     if (!date || !total || date > today) continue;
     const row = {
       date, dist: at(r, 'dist'), addr: halfWidth(at(r, 'addr')), type: typeOf(type), ping, floor: at(r, 'floor').split('，')[0], floors: at(r, 'floors'),
-      rooms: num(at(r, 'rooms')), halls: num(at(r, 'halls')), baths: num(at(r, 'baths')), project: halfWidth(at(r, 'project')), id: at(r, 'id'), day: builtDate(at(r, 'built')),
+      rooms: num(at(r, 'rooms')), halls: num(at(r, 'halls')), baths: num(at(r, 'baths')), project: halfWidth(at(r, 'project')), id: at(r, 'id'), day: builtDate(at(r, 'built')), park: num(at(r, 'park')) > 0 || target.includes('車位'),
     };
     if (rent) {
       if (total < 1000 || total > 2_000_000) continue;
@@ -121,7 +121,7 @@ function readRows(dir, file, rent) {
     if (unit < 1 || unit > 500) continue;
     const built = builtDate(at(r, 'built'));
     const age = built ? (Date.parse(date) - Date.parse(built)) / (365.25 * 86400e3) : null;
-    out.push({ ...row, total: total / 10_000, unit, built: built ? Number(built.slice(0, 4)) : null, age, park: num(at(r, 'park')) > 0 || target.includes('車位') });
+    out.push({ ...row, total: total / 10_000, unit, built: built ? Number(built.slice(0, 4)) : null, age });
   }
   return out;
 }
@@ -195,7 +195,7 @@ for (const s of missing.slice(0, 1)) {
 const from = `${now8().getUTCFullYear() - YEARS}-01-01`;
 const newest = (a, b) => b.date.localeCompare(a.date);
 const index = { asOf: today, from, to: '', cities: {} };
-let nSale = 0, nPre = 0;
+let nSale = 0, nPre = 0, nPark = 0;
 for (const [code, name] of Object.entries(CITIES)) {
   const S = pooled(code, 'a').filter((x) => x.date >= from && x.dist), P = pooled(code, 'b').filter((x) => x.date >= from && x.dist);
   if (!S.length && !P.length) continue;
@@ -213,14 +213,15 @@ for (const [code, name] of Object.entries(CITIES)) {
     nSale += l.length;
   }
   for (const [d, l] of group(P, (x) => x.dist)) {
-    // [date, project or address, type, total 萬, 萬/坪, 坪, floor, rooms, 廳, 衛]
-    write(`pre/${code}/${d}.json`, l.sort(newest).map((x) => [x.date, x.project || strip(x.addr, d), x.type, r0(x.total), r1(x.unit), r1(x.ping), x.floor, x.rooms || 0, x.halls || 0, x.baths || 0]));
+    // [date, project or address, type, total 萬, 萬/坪, 坪, floor, rooms, 廳, 衛, 1 = with parking]
+    write(`pre/${code}/${d}.json`, l.sort(newest).map((x) => [x.date, x.project || strip(x.addr, d), x.type, r0(x.total), r1(x.unit), r1(x.ping), x.floor, x.rooms || 0, x.halls || 0, x.baths || 0, x.park ? 1 : 0]));
     (dists[d] ??= [{}, 0])[1] = l.length;
     nPre += l.length;
+    nPark += l.filter((x) => x.park).length;
   }
   for (const x of [...S, ...P]) if (x.date > index.to) index.to = x.date;
   index.cities[code] = dists;
 }
 if (nSale < 200_000 || nPre < 50_000) throw new Error(`only ${nSale} sales and ${nPre} pre-sales`);
 write('index.json', index);
-console.log('sales', nSale, 'pre-sales', nPre, 'to', index.to);
+console.log('sales', nSale, 'pre-sales', nPre, 'with parking', nPark, 'to', index.to);
