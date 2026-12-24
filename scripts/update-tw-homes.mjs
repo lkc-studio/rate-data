@@ -8,7 +8,7 @@
  *  - 建物所有權登記 (data.gov.tw 13898): buildings registered for the first time and transferred by sale, per city and month.
  *  - 公寓大廈管理組織報備清冊 (eight cities): community names, see tw-communities.mjs.
  *
- * OUTDIR gets summary.json, city/<code>.json and deals/<code>/<district no>.json. The workflow publishes them as a
+ * OUTDIR gets summary.json, city/<code>.json, months/<code>.json (each month by district) and deals/<code>/<district no>.json. The workflow publishes them as a
  * single-commit branch (tw-homes), so the many small files never build up history on main.
  *
  * 新成屋 = a sale within two years of completion; every other sale is 中古屋. The ministry does not mark who sold,
@@ -196,6 +196,29 @@ function mergeSeries(prev, next, since) {
   for (const r of next) if (r[0] >= since) m.set(r[0], r);
   return [...m.values()].sort((a, b) => a[0].localeCompare(b[0])).slice(-YEARS * 12 - 1);
 }
+/** month → [district, used n, used 萬/坪 (null under 3 deals), new n, pre n], most deals first */
+function byDistrict(S, P) {
+  const out = {};
+  const p = group(P, (x) => x.date.slice(0, 7));
+  const s = group(S, (x) => x.date.slice(0, 7));
+  for (const m of new Set([...s.keys(), ...p.keys()])) {
+    const a = group(s.get(m) ?? [], (x) => x.dist), b = group(p.get(m) ?? [], (x) => x.dist);
+    out[m] = [...new Set([...a.keys(), ...b.keys()])].filter(Boolean).map((d) => {
+      const l = a.get(d) ?? [], u = l.filter((x) => !isNew(x));
+      return [d, u.length, u.length >= 3 ? r1(median(u.map((x) => x.unit))) : null, l.length - u.length, b.get(d)?.length ?? 0];
+    }).sort((x, y) => y[1] + y[3] + y[4] - (x[1] + x[3] + x[4]));
+  }
+  return out;
+}
+/** Same rule as mergeSeries, for the by-district months; only months the city series shows are kept. */
+function mergeMonths(prev, next, since, series) {
+  const out = {};
+  for (const [m] of series) {
+    const v = m < since ? prev?.[m] : next[m];
+    if (v) out[m] = v;
+  }
+  return out;
+}
 const TOTALS = [500, 1000, 1500, 2000, 3000, 5000];
 /** Homes sold in the last year by total price band (萬): counts below 500, 500–1000, … 5000 and over. */
 const bands = (l) => {
@@ -243,7 +266,8 @@ const write = (f, v) => {
 
 const LVR = 'https://plvr.land.moi.gov.tw';
 const prevSummary = PREV ? readPrev('summary.json') : null;
-const nSeasons = prevSummary?.series?.length >= 24 ? 6 : YEARS * 4 + 1;
+// Five years again when the by-district months are not there yet.
+const nSeasons = prevSummary?.series?.length >= 24 && readPrev('months/a.json') ? 6 : YEARS * 4 + 1;
 if (!zip(`${LVR}/Download?type=zip&fileName=lvr_landcsv.zip`, 'now')) throw new Error('current release unavailable');
 const missing = seasons(nSeasons).filter((s) => !zip(`${LVR}/DownloadSeason?season=${s}&type=zip&fileName=lvr_landcsv.zip`, s));
 console.log('seasons', nSeasons, 'missing', missing.join(' ') || 'none');
@@ -297,6 +321,7 @@ for (const [code, name] of Object.entries(CITIES)) {
   const types = [...group(yS, (x) => x.type)].map(([k, l]) => [k, ...sale(l)]).filter((x) => x[0] !== '其他').sort((a, b) => b[1] - a[1]);
   const series = mergeSeries(old?.series, monthly(S, P), since);
   write(`city/${code}.json`, { code, name, districts, projects, types, ages: ageBands(yS), bands: bands(yS), series });
+  write(`months/${code}.json`, mergeMonths(old ? readPrev(`months/${code}.json`) : null, byDistrict(S, P), since, series));
   cities.push({ code, name, ...windows(yS, yP, R) });
   for (const x of [...S, ...P]) if (x.date > latest) latest = x.date;
   // Keep only what the national figures need.
