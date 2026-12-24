@@ -110,7 +110,7 @@ function readRows(dir, file, rent) {
   const C = {
     dist: col('鄉鎮市區'), target: col('交易標的'), addr: col('土地位置建物門牌'), date: col('租賃年月日', '交易年月日'), type: col('建物型態'), use: col('主要用途'),
     area: col('建物總面積平方公尺', '建物移轉總面積平方公尺'), total: col('總額元', '總價元'), unit: col('單價元平方公尺'), floor: col('租賃層次', '移轉層次'), floors: col('總樓層數'),
-    built: col('建築完成年月'), note: col('備註'), rooms: col('建物現況格局-房'), project: col('建案名稱'), cancel: col('解約情形'), form: col('出租型態'), park: col('車位總價元'), id: col('編號'),
+    built: col('建築完成年月'), note: col('備註'), rooms: col('建物現況格局-房'), halls: col('建物現況格局-廳'), baths: col('建物現況格局-衛'), project: col('建案名稱'), cancel: col('解約情形'), form: col('出租型態'), park: col('車位總價元'), id: col('編號'),
   };
   if (C.dist < 0 || C.total < 0 || C.date < 0) throw new Error(`${file}: unexpected header ${h.slice(0, 10).join(',')}`);
   const at = (r, k) => (C[k] >= 0 ? String(r[C[k]] ?? '').trim() : '');
@@ -129,7 +129,7 @@ function readRows(dir, file, rent) {
     if (!date || !total || date > today) continue;
     const row = {
       date, dist: at(r, 'dist'), addr: halfWidth(at(r, 'addr')), type: typeOf(type), ping, floor: at(r, 'floor').split('，')[0], floors: at(r, 'floors'),
-      rooms: num(at(r, 'rooms')), project: halfWidth(at(r, 'project')), id: at(r, 'id'), day: builtDate(at(r, 'built')),
+      rooms: num(at(r, 'rooms')), halls: num(at(r, 'halls')), baths: num(at(r, 'baths')), project: halfWidth(at(r, 'project')), id: at(r, 'id'), day: builtDate(at(r, 'built')),
     };
     if (rent) {
       if (total < 1000 || total > 2_000_000) continue;
@@ -307,12 +307,12 @@ for (const [code, name] of Object.entries(CITIES)) {
     const s = g.S.get(d) ?? [], p = g.P.get(d) ?? [], r = g.R.get(d) ?? [];
     write(`deals/${code}/${i}.json`, {
       name: d,
-      // [date, address, type, total 萬, 萬/坪, 坪, floor, floors, rooms, built year, 1 = 新成屋, 1 = with parking, community]
-      sales: s.sort(newest).map((x) => [x.date, strip(x.addr, d), x.type, r0(x.total), r1(x.unit), r1(x.ping), x.floor, x.floors, x.rooms || 0, x.built, isNew(x) ? 1 : 0, x.park ? 1 : 0, ...(x.com ? [x.com] : [])]),
-      // [date, project or address, type, total 萬, 萬/坪, 坪, floor, rooms]
-      pre: p.sort(newest).map((x) => [x.date, x.project || strip(x.addr, d), x.type, r0(x.total), r1(x.unit), r1(x.ping), x.floor, x.rooms || 0]),
-      // [date, address, form or type, NT$ a month, 坪, floor, rooms, community]
-      rents: r.sort(newest).map((x) => [x.date, strip(x.addr, d), x.form || x.type, r0(x.rent), r1(x.ping), x.floor, x.rooms || 0, ...(x.com ? [x.com] : [])]),
+      // [date, address, type, total 萬, 萬/坪, 坪, floor, floors, rooms, built year, 1 = 新成屋, 1 = with parking, community or '', 廳, 衛]
+      sales: s.sort(newest).map((x) => [x.date, strip(x.addr, d), x.type, r0(x.total), r1(x.unit), r1(x.ping), x.floor, x.floors, x.rooms || 0, x.built, isNew(x) ? 1 : 0, x.park ? 1 : 0, x.com ?? '', x.halls || 0, x.baths || 0]),
+      // [date, project or address, type, total 萬, 萬/坪, 坪, floor, rooms, 廳, 衛]
+      pre: p.sort(newest).map((x) => [x.date, x.project || strip(x.addr, d), x.type, r0(x.total), r1(x.unit), r1(x.ping), x.floor, x.rooms || 0, x.halls || 0, x.baths || 0]),
+      // [date, address, form or type, NT$ a month, 坪, floor, rooms, community or '', 廳, 衛]
+      rents: r.sort(newest).map((x) => [x.date, strip(x.addr, d), x.form || x.type, r0(x.rent), r1(x.ping), x.floor, x.rooms || 0, x.com ?? '', x.halls || 0, x.baths || 0]),
     });
     return { name: d, ...windows(s, p, r) };
   });
