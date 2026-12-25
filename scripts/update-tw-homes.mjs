@@ -182,6 +182,8 @@ const MORE = [
   ['shop', (target, type) => target.includes('建物') && type.includes('店面')],
   ['plant', (target, type) => target.includes('建物') && /工廠|廠辦|倉庫/.test(type)],
 ];
+/** Every 交易標的 and 建物型態 met, for the log: shows at once when the ministry words one differently. */
+const KINDS_SEEN = new Map();
 function readMore(dir, file) {
   const path = join(dir, file);
   if (!existsSync(path)) return [];
@@ -195,6 +197,7 @@ function readMore(dir, file) {
   for (const r of rows.slice(2)) {
     if (r.length < h.length - 2) continue;
     const [dist, target, addr, day, floor, floors, type, built, area, total, unit, park, parkArea, note, id] = C.map((i) => String(r[i] ?? '').trim());
+    KINDS_SEEN.set(`${target}|${type}`, (KINDS_SEEN.get(`${target}|${type}`) ?? 0) + 1);
     const kind = MORE.find(([, test]) => test(target, type))?.[0];
     if (!kind || /親友|員工|特殊關係|共有人|二親等/.test(note)) continue;
     const date = rocDate(day);
@@ -413,6 +416,7 @@ for (const [code, name] of Object.entries(CITIES)) {
   for (const x of P) all.P.push(slim(x));
   for (const x of R) all.R.push(slim(x));
 }
+console.log('kinds', JSON.stringify([...KINDS_SEEN].sort((a, b) => b[1] - a[1]).slice(0, 60)));
 if (cities.length < 15) throw new Error(`only ${cities.length} cities`);
 const yS = all.S.filter((x) => x.date >= from12);
 
