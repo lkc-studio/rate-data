@@ -175,14 +175,18 @@ function readLand(dir, file) {
   return out;
 }
 
-/** What is sold besides homes and bare land: [key, test on 交易標的 and 建物型態]. */
+/**
+ * What is sold besides homes and bare land: [key, test on 交易標的, 建物型態 and 主要用途]. The register's building types hardly ever say shop or office
+ * (a handful a year), so its 主要用途 (registered use) decides; a unit whose use includes living there stays a home.
+ */
+const built = (test) => (target, type, use) => target.includes('建物') && !use.includes('住') && test(type, use);
 const MORE = [
   ['park', (target) => target === '車位'],
-  ['office', (target, type) => target.includes('建物') && type.includes('辦公')],
-  ['shop', (target, type) => target.includes('建物') && type.includes('店面')],
-  ['plant', (target, type) => target.includes('建物') && /工廠|廠辦|倉庫/.test(type)],
+  ['plant', built((type, use) => /工廠|廠辦|倉庫/.test(type) || /工業|工廠|廠房|廠辦|倉/.test(use))],
+  ['office', built((type, use) => type.includes('辦公') || /辦公|事務所/.test(use))],
+  ['shop', built((type, use) => type.includes('店面') || /商業|店[鋪舖]|零售|市場|餐/.test(use))],
 ];
-/** Every 交易標的 and 建物型態 met, for the log: shows at once when the ministry words one differently. */
+/** Every registered use met that is not living, for the log: shows at once when the ministry words one differently. */
 const KINDS_SEEN = new Map();
 function readMore(dir, file) {
   const path = join(dir, file);
@@ -190,21 +194,21 @@ function readMore(dir, file) {
   const rows = parseCsv(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
   if (rows.length < 3) return [];
   const h = rows[0].map((s) => s.trim());
-  const need = ['鄉鎮市區', '交易標的', '土地位置建物門牌', '交易年月日', '移轉層次', '總樓層數', '建物型態', '建築完成年月', '建物移轉總面積平方公尺', '總價元', '單價元平方公尺', '車位類別', '車位移轉總面積平方公尺', '備註', '編號'];
+  const need = ['鄉鎮市區', '交易標的', '土地位置建物門牌', '交易年月日', '移轉層次', '總樓層數', '建物型態', '主要用途', '建築完成年月', '建物移轉總面積平方公尺', '總價元', '單價元平方公尺', '車位類別', '車位移轉總面積平方公尺', '備註', '編號'];
   const C = need.map((n) => h.findIndex((x) => x.replace('(', '').replace(')', '') === n));
   if (C.includes(-1)) throw new Error(`${file}: no ${need.filter((_, i) => C[i] < 0).join(' ')} in ${h.join(',')}`);
   const out = [];
   for (const r of rows.slice(2)) {
     if (r.length < h.length - 2) continue;
-    const [dist, target, addr, day, floor, floors, type, built, area, total, unit, park, parkArea, note, id] = C.map((i) => String(r[i] ?? '').trim());
-    KINDS_SEEN.set(`${target}|${type}`, (KINDS_SEEN.get(`${target}|${type}`) ?? 0) + 1);
-    const kind = MORE.find(([, test]) => test(target, type))?.[0];
+    const [dist, target, addr, day, floor, floors, type, use, done, area, total, unit, park, parkArea, note, id] = C.map((i) => String(r[i] ?? '').trim());
+    if (target.includes('建物') && !use.includes('住')) KINDS_SEEN.set(use, (KINDS_SEEN.get(use) ?? 0) + 1);
+    const kind = MORE.find(([, test]) => test(target, type, use))?.[0];
     if (!kind || /親友|員工|特殊關係|共有人|二親等/.test(note)) continue;
     const date = rocDate(day);
     if (!date || date > today || !num(total)) continue;
     out.push({
       kind, date, dist, addr: halfWidth(addr), total: num(total) / 10_000, unit: num(unit) / PING / 10_000, ping: num(kind === 'park' ? parkArea || area : area) * PING,
-      type: kind === 'park' ? halfWidth(park) : type.replace(/[(（].*/, ''), floor: floor.split('，')[0], floors, built: builtDate(built), id,
+      type: kind === 'park' ? halfWidth(park) : [type.replace(/[(（].*/, '').replace('其他', ''), halfWidth(use)].filter(Boolean).join('・'), floor: floor.split('，')[0], floors, built: builtDate(done), id,
     });
   }
   return out;
