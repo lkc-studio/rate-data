@@ -51,8 +51,9 @@ const since = `${Number(today.slice(0, 4)) - YEARS}${today.slice(4)}`;
 
 /** The release's pictures as [address, caption], and the one that says most: places and buildings first, people at a microphone last. */
 const pictures = (html) => [...html.matchAll(/<a\b[^>]*href="([^"]*\/relpic\/[^"]+\.(?:jpe?g|png))"[^>]*>([\s\S]{0,400}?)<\/a>/gi)].map((m) => [
-  decode(m[1]), plain(/title="([^"]*)"/i.exec(m[0])?.[1] ?? /alt="([^"]*)"/i.exec(m[2])?.[1] ?? '').replace(/[(（]?(?:另開(?:新)?視窗|開啟新視窗)[)）]?/g, '').replace(/\.(?:jpe?g|png)$/i, '').replace(/^圖\s*\d+\s*[-－.、]?\s*/, '').trim()]);
-const worth = (c) => (/外觀|空拍|鳥瞰|模擬|透視|完工|安居|好室|社宅|社會住宅|大樓|現況|示意|位置圖|施工|動土|開工/.test(c) ? 3 : 0) + (/合影|合照/.test(c) ? 1 : 0) - (/致詞|致辭|發言|說明$|受訪|次長|部長|署長|司長|所長|組長|主任|總統|委員/.test(c) ? 3 : 0);
+  decode(m[1]), plain(/title="([^"]*)"/i.exec(m[0])?.[1] ?? /alt="([^"]*)"/i.exec(m[2])?.[1] ?? '').replace(/[\[(（]?(?:另開(?:新)?視窗|開啟新視窗)[\])）]?/g, '').replace(/^\[\s*\]/, '').replace(/\.(?:jpe?g|png)$/i, '').replace(/_\d+$/, '')
+    .replace(/^圖\s*\d+\s*[-－.、]?\s*/, '').replace(/^\d{1,2}(?=[^\d年月日/])[\s\-_.、]*/, '').replace(/_/g, '　').trim()]);
+const worth = (c) => (/外觀|空拍|鳥瞰|模擬|透視|完工|安居|好室|社宅|社會住宅|大樓|現況|示意|位置圖|施工|動土|開工/.test(c) ? 3 : 0) + (/合影|合照/.test(c) ? 1 : 0) - (/致詞|致辭|發言|說明$|受訪|次長|部長|署長|司長|所長|組長|主任|總統|委員/.test(c) ? 3 : 0) - (readable(c) ? 0 : 1);
 const readable = (c) => (/^[\w\s().-]*$/.test(c) || /^\d{6,}/.test(c) ? '' : c);
 async function picture(html) {
   const all = pictures(html).sort((a, b) => worth(b[1]) - worth(a[1]));
