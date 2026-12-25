@@ -4,13 +4,15 @@
  *
  * Two sources, both under 政府資料開放授權條款第 1 版: the Ministry of the Interior's 新聞發布 (data.gov.tw 8650), kept when the title
  * names a housing subject, and the Central Bank's own list of real-estate credit press releases. Titles and text are the
- * agencies' own words, unchanged; pictures, attachments and the press contact's name and telephone are left out.
+ * agencies' own words, unchanged; attachments and the press contact's name and telephone are left out. One of the ministry's own
+ * pictures is kept per release, made small (its site's 政府網站資料開放宣告 lets anyone adapt them with credit). Needs `sharp`.
  * Also the bank's own table of policy rates (央行貼放利率).
- * OUTDIR gets index.json: { asOf, rates, items: [{ id, date, org, unit, title }] }, newest first, and
- * text/<id>.json: the paragraphs of each release.
+ * OUTDIR gets index.json: { asOf, rates, items: [{ id, date, org, unit, title, img? }] }, newest first, and
+ * text/<id>.json: the paragraphs of each release, and img/<id>.jpg where `img` (the picture's caption, maybe '') is present.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import sharp from 'sharp';
 
 const OUT = process.argv[2];
 if (!OUT) throw new Error('usage: update-tw-news.mjs OUTDIR');
@@ -47,6 +49,24 @@ const between = (s, a, b) => { const i = s.indexOf(a); if (i < 0) return ''; con
 const today = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
 const since = `${Number(today.slice(0, 4)) - YEARS}${today.slice(4)}`;
 
+/** The release's pictures as [address, caption], and the one that says most: places and buildings first, people at a microphone last. */
+const pictures = (html) => [...html.matchAll(/<a\b[^>]*href="([^"]*\/relpic\/[^"]+\.(?:jpe?g|png))"[^>]*>([\s\S]{0,400}?)<\/a>/gi)].map((m) => [
+  decode(m[1]), plain(/title="([^"]*)"/i.exec(m[0])?.[1] ?? /alt="([^"]*)"/i.exec(m[2])?.[1] ?? '').replace(/[(（]?(?:另開(?:新)?視窗|開啟新視窗)[)）]?/g, '').replace(/\.(?:jpe?g|png)$/i, '').replace(/^圖\s*\d+\s*[-－.、]?\s*/, '').trim()]);
+const worth = (c) => (/外觀|空拍|鳥瞰|模擬|透視|完工|安居|好室|社宅|社會住宅|大樓|現況|示意|位置圖|施工|動土|開工/.test(c) ? 3 : 0) + (/合影|合照/.test(c) ? 1 : 0) - (/致詞|致辭|發言|說明$|受訪|次長|部長|署長|司長|所長|組長|主任|總統|委員/.test(c) ? 3 : 0);
+const readable = (c) => (/^[\w\s().-]*$/.test(c) || /^\d{6,}/.test(c) ? '' : c);
+async function picture(html) {
+  const all = pictures(html).sort((a, b) => worth(b[1]) - worth(a[1]));
+  for (const [url, caption] of all.slice(0, 3)) {
+    try {
+      const r = await fetch(new URL(url, MOI), { headers: { 'user-agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(60000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const jpg = await sharp(Buffer.from(await r.arrayBuffer())).rotate().resize({ width: 800, height: 800, fit: 'inside', withoutEnlargement: true }).flatten({ background: '#fff' }).jpeg({ quality: 72, mozjpeg: true }).toBuffer();
+      return { img: readable(caption), jpg };
+    } catch (e) { console.log(`picture skipped: ${url}: ${e.message}`); }
+  }
+  return {};
+}
+
 async function ministry() {
   const seen = new Map();
   for (let p = 1; p <= 40; p++) {
@@ -69,7 +89,7 @@ async function ministry() {
     out.push(...(await Promise.all(kept.slice(i, i + 4).map(async (r) => {
       const html = await page(`${MOI}News_Content.aspx?n=4&s=${r.id}`);
       const text = paragraphs(between(html, '<div class="p">', '<div class="area-editor system-info"'));
-      return { id: `moi-${r.id}`, date: r.date, org: '內政部', unit: r.unit, title: r.title, text };
+      return { id: `moi-${r.id}`, date: r.date, org: '內政部', unit: r.unit, title: r.title, text, ...(await picture(html)) };
     }))));
     await sleep(150);
   }
@@ -107,6 +127,9 @@ const rates = await policyRates();
 const items = [...(await ministry()), ...(await centralBank())].sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
 const empty = items.filter((x) => !x.text.length);
 console.log(`${items.length} items, ${empty.length} without text`, empty.slice(0, 5).map((x) => x.id).join(' '));
-mkdirSync(join(OUT, 'text'), { recursive: true });
+for (const d of ['text', 'img']) mkdirSync(join(OUT, d), { recursive: true });
 for (const { id, text } of items) writeFileSync(join(OUT, 'text', `${id}.json`), JSON.stringify(text));
-writeFileSync(join(OUT, 'index.json'), JSON.stringify({ asOf: today, from: since, rates, items: items.map(({ text, ...x }) => x) }));
+for (const { id, jpg } of items) if (jpg) writeFileSync(join(OUT, 'img', `${id}.jpg`), jpg);
+console.log(`${items.filter((x) => x.jpg).length} pictures`);
+if (process.env.SHOW) for (const x of items) console.log('PIC', x.id, x.jpg?.length ?? '-', x.img ?? '');
+writeFileSync(join(OUT, 'index.json'), JSON.stringify({ asOf: today, from: since, rates, items: items.map(({ text, jpg, ...x }) => x) }));
