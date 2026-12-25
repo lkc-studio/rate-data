@@ -100,16 +100,16 @@ function parseCsv(text) {
 }
 
 /** A table of the ministry's statistics database, by month and city. */
-const table = async (funid, from, fields = '0,7,') => {
+const table = async (funid) => {
   const y = now.getUTCFullYear() - 1911;
-  return parseCsv((await get(`https://statis.moi.gov.tw/micst/webMain.aspx?sys=220&kind=21&type=1&funid=${funid}&cycle=41&outmode=12&utf=1&compmode=0&outkind=3&fldspc=${fields}&codspc0=0,2,3,2,6,1,9,1,12,1,15,16,&ym=${from}&ymt=${y}12`)).toString('utf8').replace(/^\ufeff/, ''));
+  return parseCsv((await get(`https://statis.moi.gov.tw/micst/webMain.aspx?sys=220&kind=21&type=1&funid=${funid}&cycle=41&outmode=12&utf=1&compmode=0&outkind=3&fldspc=0,7,&codspc0=0,2,3,2,6,1,9,1,12,1,15,16,&ym=${FIRST}&ymt=${y}12`)).toString('utf8').replace(/^\ufeff/, ''));
 };
 /**
  * People and the ministry's own crude rate, by place: { months: { code: [[YYYY-MM, people]] }, years: { code: [[YYYY, people, rate per thousand]] } }.
  * word is 出生 or 死亡 and the table's own headings must carry it, so a wrong table is refused. Months give people only: their rates are for the month, not a year.
  */
 async function register(funid, word) {
-  const rows = await table(funid, FIRST);
+  const rows = await table(funid);
   const head = rows[0] ?? [];
   const people = head.findIndex((c, i) => i && new RegExp(`${word}(登記)?人?數`).test(c)), rate = head.findIndex((c, i) => i && new RegExp(`^粗${word}率`).test(c));
   if (people < 1 || rate < 1) throw new Error(`${funid}: headings ${JSON.stringify(head)}`);
@@ -138,12 +138,11 @@ async function register(funid, word) {
   return { months, years };
 }
 
-for (const id of ['c0120201', 'c0120301', 'c0125101', 'c0150101', 'c0160101', 'c0110301', 'c0110104']) try { console.log('c01probe', id, JSON.stringify((await table(id, '11501'))[0]).slice(0, 260)); } catch (e) { console.log('c01probe', id, e.message.slice(-60)); }
 const file = PREV && join(PREV, 'monthly.json');
 const prev = file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
 const failed = [];
 const keep = async (name, make) => { try { return await make(); } catch (e) { failed.push(`${name}: ${e.message}`); return prev?.[name] ?? null; } };
-const out = { asOf: today, loan: await keep('loan', loan), births: await keep('births', () => register('c0120101', '出生')), deaths: await keep('deaths', () => register('c0130101', '死亡')) };
+const out = { asOf: today, loan: await keep('loan', loan), births: await keep('births', () => register('c0120101', '出生')), deaths: await keep('deaths', () => register('c0120201', '死亡')) };
 if (failed.length) { console.error(failed.join('\n')); if (prev) out.asOf = prev.asOf; }
 if (!out.loan || !out.births || !out.deaths) throw new Error('nothing to publish');
 mkdirSync(OUT, { recursive: true });
