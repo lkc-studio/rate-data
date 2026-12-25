@@ -7,7 +7,7 @@
  *  - Births and deaths by household registration, with the ministry's own crude rates: 內政部統計處 出生人數性別概況─按區域別分
  *    (data.gov.tw 14233) and the matching table of deaths. Every month since 1994-01, by city.
  * Both under 政府資料開放授權條款第 1 版. OUTDIR gets monthly.json:
- *   { asOf, loan: [[YYYY-MM, rate %]], births, deaths: { all|city code: [[YYYY-MM, people, crude rate]] } }, oldest first.
+ *   { asOf, loan: [[YYYY-MM, rate %]], births, deaths: { months: { all|city code: [[YYYY-MM, people]] }, years: { all|city code: [[YYYY, people, crude rate]] } } }, oldest first.
  * A series that cannot be read keeps its previous figures, and the run then fails after publishing so that it shows.
  */
 import { execFileSync } from 'node:child_process';
@@ -99,35 +99,46 @@ function parseCsv(text) {
   return rows;
 }
 
+/** A table of the ministry's statistics database, by month and city. */
+const table = async (funid, from, fields = '0,7,') => {
+  const y = now.getUTCFullYear() - 1911;
+  return parseCsv((await get(`https://statis.moi.gov.tw/micst/webMain.aspx?sys=220&kind=21&type=1&funid=${funid}&cycle=41&outmode=12&utf=1&compmode=0&outkind=3&fldspc=${fields}&codspc0=0,2,3,2,6,1,9,1,12,1,15,16,&ym=${from}&ymt=${y}12`)).toString('utf8').replace(/^\ufeff/, ''));
+};
 /**
- * One table of the ministry's statistics database: { code: [[YYYY-MM, people, rate a year per thousand]] }. word is 出生 or 死亡, and both the
- * table's own headings must carry it, so a wrong table is refused.
+ * People and the ministry's own crude rate, by place: { months: { code: [[YYYY-MM, people]] }, years: { code: [[YYYY, people, rate per thousand]] } }.
+ * word is 出生 or 死亡 and the table's own headings must carry it, so a wrong table is refused. Months give people only: their rates are for the month, not a year.
  */
 async function register(funid, word) {
-  const y = now.getUTCFullYear() - 1911;
-  const rows = parseCsv((await get(`https://statis.moi.gov.tw/micst/webMain.aspx?sys=220&kind=21&type=1&funid=${funid}&cycle=41&outmode=12&utf=1&compmode=0&outkind=3&fldspc=0,7,&codspc0=0,2,3,2,6,1,9,1,12,1,15,16,&ym=${FIRST}&ymt=${y}12`)).toString('utf8').replace(/^\ufeff/, ''));
-  console.log(funid, rows.length, JSON.stringify(rows.slice(0, 5)), JSON.stringify(rows.slice(-3)));
-  const head = rows.find((r) => r.some((c) => new RegExp(`粗${word}率`).test(c)));
-  const people = head?.findIndex((c) => new RegExp(`${word}(登記)?人?數`).test(c)) ?? -1, rate = head?.findIndex((c) => new RegExp(`粗${word}率`).test(c)) ?? -1;
-  if (people < 1 || rate < 1) throw new Error(`${funid}: headings not found`);
-  const by = {};
-  for (const r of rows) {
-    const m = /^(\d{2,3})年\s*(\d{1,2})月\s*\/\s*([^/]+)$/.exec((r[0] ?? '').trim());
+  const rows = await table(funid, FIRST);
+  const head = rows[0] ?? [];
+  const people = head.findIndex((c, i) => i && new RegExp(`${word}(登記)?人?數`).test(c)), rate = head.findIndex((c, i) => i && new RegExp(`^粗${word}率`).test(c));
+  if (people < 1 || rate < 1) throw new Error(`${funid}: headings ${JSON.stringify(head)}`);
+  const num = (c) => (c?.trim() === '-' ? 0 : c?.trim() ? Number(c.replace(/,/g, '')) : NaN);
+  const months = {}, years = {};
+  for (const r of rows.slice(1)) {
+    const m = /^(\d{2,3})年\s*(?:(\d{1,2})月)?\s*\/\s*([^/]+)$/.exec((r[0] ?? '').trim());
     const code = m && (m[3].trim() === '區域別總計' ? 'all' : codeOf[m[3].trim()]);
     if (!code) continue;
-    const n = Number(r[people].replace(/,/g, '')), p = Number(r[rate]);
-    if (!Number.isInteger(n) || !(p >= 0)) continue; // months not published yet
-    (by[code] ??= []).push([`${Number(m[1]) + 1911}-${m[2].padStart(2, '0')}`, n, p]);
+    const n = num(r[people]), p = num(r[rate]), y = String(Number(m[1]) + 1911);
+    if (!Number.isInteger(n) || !(p >= 0)) throw new Error(`${funid}: unexpected row ${JSON.stringify(r)}`);
+    if (m[2]) (months[code] ??= []).push([`${y}-${m[2].padStart(2, '0')}`, n]);
+    else (years[code] ??= []).push([y, n, p]);
   }
-  for (const l of Object.values(by)) l.sort((a, b) => a[0].localeCompare(b[0]));
-  if (Object.keys(by).length !== 23 || !(by.all?.length >= 300)) throw new Error(`${funid}: ${Object.keys(by).length} places, ${by.all?.length} months`);
-  for (const [i, [ym, n]] of by.all.entries()) {
-    if (i && ym !== nextMonth(by.all[i - 1][0])) throw new Error(`${funid}: months jump to ${ym}`);
-    if (ym >= '2015-01' && n !== Object.entries(by).reduce((a, [k, l]) => a + (k === 'all' ? 0 : l.find((x) => x[0] === ym)?.[1] ?? 0), 0)) throw new Error(`${funid}: cities do not add up in ${ym}`);
+  for (const l of [...Object.values(months), ...Object.values(years)]) l.sort((a, b) => a[0].localeCompare(b[0]));
+  if (Object.keys(months).length !== 23 || !(months.all?.length >= 300)) throw new Error(`${funid}: ${Object.keys(months).length} places, ${months.all?.length} months`);
+  for (const [i, [ym, n]] of months.all.entries()) {
+    if (i && ym !== nextMonth(months.all[i - 1][0])) throw new Error(`${funid}: months jump to ${ym}`);
+    const cities = Object.entries(months).reduce((a, [k, l]) => a + (k === 'all' ? 0 : l.find((x) => x[0] === ym)?.[1] ?? 0), 0);
+    if (ym >= '2015-01' && n !== cities) throw new Error(`${funid}: cities add up to ${cities}, not ${n}, in ${ym}`);
   }
-  return by;
+  for (const [y, n] of years.all) {
+    const l = months.all.filter((x) => x[0].startsWith(y));
+    if (l.length === 12 && l.reduce((a, x) => a + x[1], 0) !== n) console.log(`${funid}: the months of ${y} add up to ${l.reduce((a, x) => a + x[1], 0)}, the year is ${n}`);
+  }
+  return { months, years };
 }
 
+for (const id of ['c0120201', 'c0120301', 'c0125101', 'c0150101', 'c0160101', 'c0110301', 'c0110104']) try { console.log('c01probe', id, JSON.stringify((await table(id, '11501'))[0]).slice(0, 260)); } catch (e) { console.log('c01probe', id, e.message.slice(-60)); }
 const file = PREV && join(PREV, 'monthly.json');
 const prev = file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
 const failed = [];
@@ -138,4 +149,4 @@ if (!out.loan || !out.births || !out.deaths) throw new Error('nothing to publish
 mkdirSync(OUT, { recursive: true });
 writeFileSync(join(OUT, 'monthly.json'), JSON.stringify(out));
 if (failed.length) writeFileSync(join(OUT, '.failed'), '');
-console.log('loan', out.loan.length, out.loan[0], out.loan.at(-1), '| births', out.births.all.length, out.births.all.at(-1), '| deaths', out.deaths.all.length, out.deaths.all.at(-1));
+console.log('loan', out.loan.length, out.loan[0], out.loan.at(-1), '| births', out.births.months.all.at(-1), out.births.years.all.at(-1), '| deaths', out.deaths.months.all.at(-1), out.deaths.years.all.at(-1));
