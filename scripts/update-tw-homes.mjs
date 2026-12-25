@@ -9,7 +9,8 @@
  *  - 公寓大廈管理組織報備清冊 (eight cities): community names, see tw-communities.mjs.
  *
  * OUTDIR gets summary.json, city/<code>.json, months/<code>.json (each month by district), deals/<code>/<district no>.json and, for land sold
- * without a building in the last year, land/<code>.json (deals by district) with land/<code>/<district>.json. The workflow publishes them as a
+ * without a building in the last year, land/<code>/<district>.json. Parking spaces, offices, shops and factories sold go to
+ * more/<code>/<district>.json; more/<code>.json counts all of these by district. The workflow publishes them as a
  * single-commit branch (tw-homes), so the many small files never build up history on main.
  *
  * 新成屋 = a sale within two years of completion; every other sale is 中古屋. The ministry does not mark who sold,
@@ -173,6 +174,40 @@ function readLand(dir, file) {
   }
   return out;
 }
+
+/** What is sold besides homes and bare land: [key, test on 交易標的 and 建物型態]. */
+const MORE = [
+  ['park', (target) => target === '車位'],
+  ['office', (target, type) => target.includes('建物') && type.includes('辦公')],
+  ['shop', (target, type) => target.includes('建物') && type.includes('店面')],
+  ['plant', (target, type) => target.includes('建物') && /工廠|廠辦|倉庫/.test(type)],
+];
+function readMore(dir, file) {
+  const path = join(dir, file);
+  if (!existsSync(path)) return [];
+  const rows = parseCsv(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
+  if (rows.length < 3) return [];
+  const h = rows[0].map((s) => s.trim());
+  const need = ['鄉鎮市區', '交易標的', '土地位置建物門牌', '交易年月日', '移轉層次', '總樓層數', '建物型態', '建築完成年月', '建物移轉總面積平方公尺', '總價元', '單價元平方公尺', '車位類別', '車位移轉總面積平方公尺', '備註', '編號'];
+  const C = need.map((n) => h.findIndex((x) => x.replace('(', '').replace(')', '') === n));
+  if (C.includes(-1)) throw new Error(`${file}: no ${need.filter((_, i) => C[i] < 0).join(' ')} in ${h.join(',')}`);
+  const out = [];
+  for (const r of rows.slice(2)) {
+    if (r.length < h.length - 2) continue;
+    const [dist, target, addr, day, floor, floors, type, built, area, total, unit, park, parkArea, note, id] = C.map((i) => String(r[i] ?? '').trim());
+    const kind = MORE.find(([, test]) => test(target, type))?.[0];
+    if (!kind || /親友|員工|特殊關係|共有人|二親等/.test(note)) continue;
+    const date = rocDate(day);
+    if (!date || date > today || !num(total)) continue;
+    out.push({
+      kind, date, dist, addr: halfWidth(addr), total: num(total) / 10_000, unit: num(unit) / PING / 10_000, ping: num(kind === 'park' ? parkArea || area : area) * PING,
+      type: kind === 'park' ? halfWidth(park) : type.replace(/[(（].*/, ''), floor: floor.split('，')[0], floors, built: builtDate(built), id,
+    });
+  }
+  return out;
+}
+/** Zoned or designated for industry: 工業區 in a city plan, 工業區 or 丁種建築用地 outside one. */
+const forIndustry = (zone) => /^工$|工業|丁種建築/.test(zone);
 
 const DIRS = [];
 function pooled(code, kind) {
@@ -350,8 +385,20 @@ for (const [code, name] of Object.entries(CITIES)) {
   const L = group([...land.values()], (x) => x.dist);
   // [date, land section and lot, 萬, 萬/坪 as filed (0 = none), 坪, zoning, number of lots, 1 = a share only]
   for (const [d, l] of L) write(`land/${code}/${d}.json`, l.sort(newest).map((x) => [x.date, strip(x.addr, d), r1(x.total), Math.round(x.unit * 100) / 100, r1(x.ping), x.zone, x.lots, x.part ? 1 : 0]));
-  write(`land/${code}.json`, { asOf: today, from: from12, to: [...land.values()].map((x) => x.date).sort().at(-1) ?? '', districts: Object.fromEntries([...L].map(([d, l]) => [d, l.length]).sort((a, b) => b[1] - a[1])) });
-  console.log('land', name, land.size, JSON.stringify([...group([...land.values()], (x) => x.zone)].map(([k, l]) => [k, l.length]).sort((a, b) => b[1] - a[1]).slice(0, 8)), JSON.stringify([...land.values()][0] ?? null));
+  const extraDeals = new Map();
+  for (const dir of DIRS) for (const x of readMore(dir, `${code}_lvr_land_a.csv`)) if (x.date >= from12 && x.dist) extraDeals.set(x.id || `${x.date}|${x.addr}|${x.total}|${x.floor}`, x);
+  const M = group([...extraDeals.values()], (x) => x.dist);
+  // [date, address, type (of parking space or building), 萬, 萬/坪 as filed (0 = none), 坪 (0 = not given), floor, floors, year built or 0]
+  for (const [d, l] of M) {
+    const by = group(l.sort(newest), (x) => x.kind);
+    write(`more/${code}/${d}.json`, Object.fromEntries(MORE.map(([k]) => [k, (by.get(k) ?? []).map((x) => [x.date, strip(x.addr, d), x.type, r1(x.total), Math.round(x.unit * 100) / 100, r1(x.ping), x.floor, x.floors, x.built ? Number(x.built.slice(0, 4)) : 0])])));
+  }
+  const tally = {};
+  for (const [d, l] of L) Object.assign((tally[d] ??= {}), { land: l.length, plot: l.filter((x) => forIndustry(x.zone)).length });
+  for (const [d, l] of M) for (const x of l) { const t = (tally[d] ??= {}); t[x.kind] = (t[x.kind] ?? 0) + 1; }
+  write(`more/${code}.json`, { asOf: today, from: from12, to: [...land.values(), ...extraDeals.values()].map((x) => x.date).sort().at(-1) ?? '', districts: tally });
+  const sum = (k) => Object.values(tally).reduce((a, t) => a + (t[k] ?? 0), 0);
+  console.log('more', name, ['land', 'plot', ...MORE.map(([k]) => k)].map((k) => `${k} ${sum(k)}`).join(', '), JSON.stringify(MORE.map(([k]) => [...extraDeals.values()].find((x) => x.kind === k) ?? null)).slice(0, 700));
   const projects = [...group(yP.filter((x) => x.project), (x) => `${x.dist}|${x.project}`).values()]
     .map((l) => [l[0].project, l[0].dist, ...sale(l), l.map((x) => x.date).sort().at(-1)]).sort((a, b) => b[2] - a[2]).slice(0, 100);
   const types = [...group(yS, (x) => x.type)].map(([k, l]) => [k, ...sale(l)]).filter((x) => x[0] !== '其他').sort((a, b) => b[1] - a[1]);
