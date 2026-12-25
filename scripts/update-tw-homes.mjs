@@ -5,7 +5,7 @@
  *
  * Everything is open government data under 政府資料開放授權條款第 1 版:
  *  - 實價登錄 (Ministry of the Interior): _a.csv sales, _b.csv pre-sales, _c.csv rentals, one file per city;
- *  - 建物所有權登記 (data.gov.tw 13898): buildings registered for the first time and transferred by sale, per city and month.
+ *  - 建物所有權登記 (data.gov.tw 13898): buildings registered for the first time, transferred by sale and passed on by inheritance, per city and month.
  *  - 公寓大廈管理組織報備清冊 (eight cities): community names, see tw-communities.mjs.
  *
  * OUTDIR gets summary.json, city/<code>.json, months/<code>.json (each month by district) and deals/<code>/<district no>.json. The workflow publishes them as a
@@ -351,22 +351,22 @@ const get = async (url) => {
   const buf = Buffer.from(await res.arrayBuffer());
   return { type: res.headers.get('content-type'), text: new TextDecoder('utf-8').decode(buf), size: buf.length };
 };
-/** city → [[YYYY-MM, 第一次登記 (new buildings), 買賣 (transferred by sale)]], five years; 'all' is the whole country. */
+/** city → [[YYYY-MM, 第一次登記 (new buildings), 買賣 (transferred by sale), 繼承 (passed on by inheritance)]], five years; 'all' is the whole country. */
 const registrations = await extra('registrations', async () => {
   const y = now8().getUTCFullYear() - 1911;
   const r = await get(`https://statis.moi.gov.tw/micst/webMain.aspx?sys=220&kind=21&type=1&funid=c0510302&cycle=41&outmode=12&utf=1&compmode=0&outkind=3&fldlst=11&codspc0=0,2,3,2,6,1,9,1,12,1,15,16,&codspc1=0,14,&ym=${y - YEARS}01&ymt=${y}12`);
   const by = {};
   for (const [label, n] of parseCsv(r.text)) {
-    const m = /^(\d{3})年\s*(\d{1,2})月\/\s*([^/]+)\/\s*(所有權第一次登記|買賣)$/.exec((label ?? '').trim());
+    const m = /^(\d{3})年\s*(\d{1,2})月\/\s*([^/]+)\/\s*(所有權第一次登記|買賣|繼承)$/.exec((label ?? '').trim());
     if (!m) continue; // yearly totals and other kinds of registration
     const code = m[3].trim() === '區域別總計' ? 'all' : Object.entries(CITIES).find(([, v]) => v === m[3].trim())?.[0];
     if (!code) continue;
     const ym = `${Number(m[1]) + 1911}-${m[2].padStart(2, '0')}`;
-    const row = ((by[code] ??= {})[ym] ??= [ym, 0, 0]);
-    row[m[4] === '買賣' ? 2 : 1] = num(n);
+    const row = ((by[code] ??= {})[ym] ??= [ym, 0, 0, 0]);
+    row[{ 所有權第一次登記: 1, 買賣: 2, 繼承: 3 }[m[4]]] = num(n);
   }
   const out = Object.fromEntries(Object.entries(by).map(([k, v]) => [k, Object.values(v).sort((a, b) => a[0].localeCompare(b[0]))]));
-  if (!(out.all?.length >= 12) || !(out.all.at(-1)[2] > 0)) throw new Error('unexpected registration file');
+  if (!(out.all?.length >= 12) || !(out.all.at(-1)[2] > 0) || !(out.all.at(-1)[3] > 0)) throw new Error('unexpected registration file');
   return out;
 }, prevSummary?.registrations);
 const summary = {
