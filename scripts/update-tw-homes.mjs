@@ -182,8 +182,8 @@ function readLand(dir, file) {
 const built = (test) => (target, type, use) => target.includes('建物') && !use.includes('住') && test(type, use);
 const MORE = [
   ['park', (target) => target === '車位'],
-  ['plant', built((type, use) => /工廠|廠辦|倉庫/.test(type) || /工業|工廠|廠房|廠辦|倉/.test(use))],
-  ['office', built((type, use) => type.includes('辦公') || /辦公|事務所/.test(use))],
+  ['plant', built((type, use) => /工廠|廠辦|倉庫/.test(type) || /工業|工商|工廠|廠房|廠辦|倉/.test(use))],
+  ['office', built((type, use) => type.includes('辦公') || /辦公|事務所|商辦/.test(use))],
   ['shop', built((type, use) => type.includes('店面') || /商業|店[鋪舖]|零售|市場|餐/.test(use))],
 ];
 /** Every registered use met that is not living, for the log: shows at once when the ministry words one differently. */
