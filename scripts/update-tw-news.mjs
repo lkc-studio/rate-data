@@ -53,15 +53,25 @@ const since = `${Number(today.slice(0, 4)) - YEARS}${today.slice(4)}`;
 const pictures = (html) => [...html.matchAll(/<a\b[^>]*href="([^"]*\/relpic\/[^"]+\.(?:jpe?g|png))"[^>]*>([\s\S]{0,400}?)<\/a>/gi)].map((m) => [
   decode(m[1]), plain(/title="([^"]*)"/i.exec(m[0])?.[1] ?? /alt="([^"]*)"/i.exec(m[2])?.[1] ?? '').replace(/[\[(（]?(?:另開(?:新)?視窗|開啟新視窗)[\])）]?/g, '').replace(/^\[\s*\]/, '').replace(/\.(?:jpe?g|png)$/i, '').replace(/_\d+$/, '')
     .replace(/^圖\s*\d+\s*[-－.、]?\s*/, '').replace(/^\d{1,2}(?=[^\d年月日/])[\s\-_.、]*/, '').replace(/_/g, '　').trim()]);
-const worth = (c) => (/外觀|空拍|鳥瞰|模擬|透視|完工|安居|好室|社宅|社會住宅|大樓|現況|示意|位置圖|施工|動土|開工/.test(c) ? 3 : 0) + (/合影|合照/.test(c) ? 1 : 0) - (/致詞|致辭|發言|說明$|受訪|次長|部長|署長|司長|所長|組長|主任|總統|委員/.test(c) ? 3 : 0) - (readable(c) ? 0 : 1);
+const worth = (c) => (/外觀|空拍|鳥瞰|模擬|透視|完工|安居|好室|社宅|社會住宅|大樓|現況|重建後|施工|動土|開工/.test(c) ? 3 : 0) + (/合影|合照/.test(c) ? 1 : 0) - (/致詞|致辭|發言|說明$|受訪|次長|部長|署長|司長|所長|組長|主任|總統|委員/.test(c) ? 3 : 0) - (readable(c) ? 0 : 1);
 const readable = (c) => (/^[\w\s().-]*$/.test(c) || /^\d{6,}/.test(c) ? '' : c);
+/** Share of a picture held by its three commonest colours: low for photographs, high for charts, tables and slides. */
+async function flatness(buf) {
+  const px = await sharp(buf).resize(80, 80, { fit: 'fill' }).flatten({ background: '#fff' }).toColourspace('srgb').raw().toBuffer();
+  const n = new Map();
+  for (let i = 0; i < px.length; i += 3) { const k = ((px[i] >> 4) << 8) | ((px[i + 1] >> 4) << 4) | (px[i + 2] >> 4); n.set(k, (n.get(k) ?? 0) + 1); }
+  return [...n.values()].sort((a, b) => b - a).slice(0, 3).reduce((a, b) => a + b, 0) / 6400;
+}
+/** Photographs only: no charts, slides or a lone speaker. A release with none of those gets no picture. */
 async function picture(html) {
-  const all = pictures(html).sort((a, b) => worth(b[1]) - worth(a[1]));
-  for (const [url, caption] of all.slice(0, 3)) {
+  const all = pictures(html).filter(([, c]) => worth(c) > -2 && !/附表|附圖|圖卡|手卡|投影片|簡報|場次表|海報|宣導圖/.test(c)).sort((a, b) => worth(b[1]) - worth(a[1]));
+  for (const [url, caption] of all.slice(0, 6)) {
     try {
       const r = await fetch(new URL(url, MOI), { headers: { 'user-agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(60000) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const jpg = await sharp(Buffer.from(await r.arrayBuffer())).rotate().resize({ width: 800, height: 800, fit: 'inside', withoutEnlargement: true }).flatten({ background: '#fff' }).jpeg({ quality: 72, mozjpeg: true }).toBuffer();
+      const raw = Buffer.from(await r.arrayBuffer());
+      if ((await flatness(raw)) > (worth(caption) >= 3 ? 0.5 : 0.32)) continue;
+      const jpg = await sharp(raw).rotate().resize({ width: 800, height: 800, fit: 'inside', withoutEnlargement: true }).flatten({ background: '#fff' }).jpeg({ quality: 72, mozjpeg: true }).toBuffer();
       return { img: readable(caption), jpg };
     } catch (e) { console.log(`picture skipped: ${url}: ${e.message}`); }
   }
