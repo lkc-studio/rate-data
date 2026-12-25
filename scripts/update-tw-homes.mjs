@@ -8,7 +8,8 @@
  *  - 建物所有權登記 (data.gov.tw 13898): buildings registered for the first time, transferred by sale and passed on by inheritance, per city and month.
  *  - 公寓大廈管理組織報備清冊 (eight cities): community names, see tw-communities.mjs.
  *
- * OUTDIR gets summary.json, city/<code>.json, months/<code>.json (each month by district) and deals/<code>/<district no>.json. The workflow publishes them as a
+ * OUTDIR gets summary.json, city/<code>.json, months/<code>.json (each month by district), deals/<code>/<district no>.json and, for land sold
+ * without a building in the last year, land/<code>.json (deals by district) with land/<code>/<district>.json. The workflow publishes them as a
  * single-commit branch (tw-homes), so the many small files never build up history on main.
  *
  * 新成屋 = a sale within two years of completion; every other sale is 中古屋. The ministry does not mark who sold,
@@ -141,6 +142,34 @@ function readRows(dir, file, rent) {
     const built = builtDate(at(r, 'built'));
     const age = built ? (Date.parse(date) - Date.parse(built)) / (365.25 * 86400e3) : null;
     out.push({ ...row, total: total / 10_000, unit, built: built ? Number(built.slice(0, 4)) : null, age });
+  }
+  return out;
+}
+
+/**
+ * Land sold on its own (交易標的 = 土地), from the same files: total and unit price as filed, only changed from 元/m² to 萬/坪. Deals the filer marked
+ * as between relatives, staff and so on are left out, as for homes. part = the note says only a share of the land was sold.
+ */
+function readLand(dir, file) {
+  const path = join(dir, file);
+  if (!existsSync(path)) return [];
+  const rows = parseCsv(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
+  if (rows.length < 3) return [];
+  const h = rows[0].map((s) => s.trim());
+  const need = ['鄉鎮市區', '交易標的', '土地位置建物門牌', '土地移轉總面積平方公尺', '都市土地使用分區', '非都市土地使用分區', '非都市土地使用編定', '交易年月日', '交易筆棟數', '總價元', '單價元平方公尺', '備註', '編號'];
+  const C = need.map((n) => h.indexOf(n));
+  if (C.includes(-1)) throw new Error(`${file}: no ${need.filter((_, i) => C[i] < 0).join(' ')}`);
+  const out = [];
+  for (const r of rows.slice(2)) {
+    if (r.length < h.length - 2) continue;
+    const [dist, target, addr, area, urban, zone, use, day, count, total, unit, note, id] = C.map((i) => String(r[i] ?? '').trim());
+    if (target !== '土地' || /親友|員工|特殊關係|共有人|二親等/.test(note)) continue;
+    const date = rocDate(day);
+    if (!date || date > today || !num(total) || !num(area)) continue;
+    out.push({
+      date, dist, addr: halfWidth(addr), total: num(total) / 10_000, unit: num(unit) / PING / 10_000, ping: num(area) * PING,
+      zone: halfWidth(urban || [zone, use].filter(Boolean).join('・')), lots: Number(/土地(\d+)/.exec(halfWidth(count))?.[1] ?? 0), part: /持分|應有部分/.test(note), id,
+    });
   }
   return out;
 }
@@ -316,6 +345,13 @@ for (const [code, name] of Object.entries(CITIES)) {
     });
     return { name: d, ...windows(s, p, r) };
   });
+  const land = new Map();
+  for (const dir of DIRS) for (const x of readLand(dir, `${code}_lvr_land_a.csv`)) if (x.date >= from12 && x.dist) land.set(x.id || `${x.date}|${x.addr}|${x.total}`, x);
+  const L = group([...land.values()], (x) => x.dist);
+  // [date, land section and lot, 萬, 萬/坪 as filed (0 = none), 坪, zoning, number of lots, 1 = a share only]
+  for (const [d, l] of L) write(`land/${code}/${d}.json`, l.sort(newest).map((x) => [x.date, strip(x.addr, d), r1(x.total), Math.round(x.unit * 100) / 100, r1(x.ping), x.zone, x.lots, x.part ? 1 : 0]));
+  write(`land/${code}.json`, { asOf: today, from: from12, to: [...land.values()].map((x) => x.date).sort().at(-1) ?? '', districts: Object.fromEntries([...L].map(([d, l]) => [d, l.length]).sort((a, b) => b[1] - a[1])) });
+  console.log('land', name, land.size, JSON.stringify([...group([...land.values()], (x) => x.zone)].map(([k, l]) => [k, l.length]).sort((a, b) => b[1] - a[1]).slice(0, 8)), JSON.stringify([...land.values()][0] ?? null));
   const projects = [...group(yP.filter((x) => x.project), (x) => `${x.dist}|${x.project}`).values()]
     .map((l) => [l[0].project, l[0].dist, ...sale(l), l.map((x) => x.date).sort().at(-1)]).sort((a, b) => b[2] - a[2]).slice(0, 100);
   const types = [...group(yS, (x) => x.type)].map(([k, l]) => [k, ...sale(l)]).filter((x) => x[0] !== '其他').sort((a, b) => b[1] - a[1]);
