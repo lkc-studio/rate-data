@@ -4,10 +4,10 @@
  *   node scripts/update-tw-monthly.mjs OUTDIR [PREVDIR]
  *
  *  - 五大銀行新承做購屋貸款利率: the Central Bank's own table (cbc.gov.tw 五大銀行新承做放款金額與利率, .ods). Every month since 1994-07.
- *  - Births and deaths by household registration: 內政部戶政司 各村(里)人口統計月報表 (data.gov.tw 131138), village figures added up by city.
- *    The files give people only, no rates, and none are worked out here.
+ *  - Births and deaths by household registration, with the ministry's own crude rates: 內政部統計處 出生人數性別概況─按區域別分
+ *    (data.gov.tw 14233) and the matching table of deaths. Every month since 1994-01, by city.
  * Both under 政府資料開放授權條款第 1 版. OUTDIR gets monthly.json:
- *   { asOf, loan: [[YYYY-MM, rate %]], people: { all|city code: [[YYYY-MM, births, deaths]] } }, oldest first.
+ *   { asOf, loan: [[YYYY-MM, rate %]], births, deaths: { all|city code: [[YYYY-MM, people, crude rate]] } }, oldest first.
  * A series that cannot be read keeps its previous figures, and the run then fails after publishing so that it shows.
  */
 import { execFileSync } from 'node:child_process';
@@ -18,8 +18,7 @@ import { join } from 'node:path';
 const [OUT, PREV] = process.argv.slice(2);
 if (!OUT) throw new Error('usage: update-tw-monthly.mjs OUTDIR [PREVDIR]');
 const LOAN = 'https://www.cbc.gov.tw/tw/cp-528-1079-b4682-1.html';
-const PEOPLE = 'https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP060/';
-const FIRST = '2021-01';
+const FIRST = '8301';
 const CITIES = {
   a: '臺北市', f: '新北市', h: '桃園市', b: '臺中市', d: '臺南市', e: '高雄市',
   c: '基隆市', o: '新竹市', j: '新竹縣', k: '苗栗縣', n: '彰化縣', m: '南投縣', p: '雲林縣',
@@ -78,50 +77,65 @@ async function loan() {
   return list;
 }
 
-/** One month's { code: [births, deaths] }, or null when the ministry has not published it yet. */
-async function month(ym) {
-  const id = `${Number(ym.slice(0, 4)) - 1911}${ym.slice(5)}`;
-  const by = { all: [0, 0] };
-  let rows = 0, size = 0;
-  for (let p = 1, pages = 1; p <= pages; p++) {
-    const j = JSON.parse((await get(`${PEOPLE}${id}?PAGE=${p}`)).toString('utf8'));
-    if (p === 1 && !(j.responseData?.length)) return null;
-    if (Number(j.page) !== p) throw new Error(`${ym}: asked for page ${p}, got ${j.page}`);
-    pages = Number(j.totalPage); size = Number(j.totalDataSize);
-    for (const r of j.responseData) {
-      const code = codeOf[String(r.site_id).trim().slice(0, 3).replace('台', '臺')];
-      const b = Number(r.birth_total), d = Number(r.death_total);
-      if (!code || r.statistic_yyymm !== id || !Number.isInteger(b) || !Number.isInteger(d)) throw new Error(`${ym}: unexpected row ${JSON.stringify(r).slice(0, 200)}`);
-      for (const k of ['all', code]) { const x = (by[k] ??= [0, 0]); x[0] += b; x[1] += d; }
-      rows++;
-    }
-    await sleep(150);
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cur = '';
+  let q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      if (ch === '"' && text[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') q = false;
+      else cur += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ',') { row.push(cur); cur = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      row.push(cur); rows.push(row); row = []; cur = '';
+    } else cur += ch;
   }
-  if (rows !== size || Object.keys(by).length !== 23) throw new Error(`${ym}: ${rows} of ${size} rows, ${Object.keys(by).length - 1} cities`);
-  return by;
+  if (cur || row.length) { row.push(cur); rows.push(row); }
+  return rows;
 }
-async function people(prev) {
-  const have = new Map((prev?.all ?? []).map(([ym]) => [ym, Object.fromEntries(Object.entries(prev).map(([k, l]) => [k, l.find((x) => x[0] === ym)?.slice(1)]))]));
-  // The newest two months already held are read again, in case the ministry corrected them
-  const again = new Set([...have.keys()].slice(-2));
-  const last = today.slice(0, 7);
-  const got = new Map();
-  for (let ym = FIRST; ym < last; ym = nextMonth(ym)) {
-    const m = have.has(ym) && !again.has(ym) ? have.get(ym) : (await month(ym)) ?? have.get(ym);
-    if (!m) { if (nextMonth(nextMonth(ym)) < last) throw new Error(`${ym} is missing`); break; }
-    got.set(ym, m);
+
+/**
+ * One table of the ministry's statistics database: { code: [[YYYY-MM, people, rate a year per thousand]] }. word is 出生 or 死亡, and both the
+ * table's own headings must carry it, so a wrong table is refused.
+ */
+async function register(funid, word) {
+  const y = now.getUTCFullYear() - 1911;
+  const rows = parseCsv((await get(`https://statis.moi.gov.tw/micst/webMain.aspx?sys=220&kind=21&type=1&funid=${funid}&cycle=41&outmode=12&utf=1&compmode=0&outkind=3&fldspc=0,7,&codspc0=0,2,3,2,6,1,9,1,12,1,15,16,&ym=${FIRST}&ymt=${y}12`)).toString('utf8').replace(/^\ufeff/, ''));
+  console.log(funid, rows.length, JSON.stringify(rows.slice(0, 5)), JSON.stringify(rows.slice(-3)));
+  const head = rows.find((r) => r.some((c) => new RegExp(`粗${word}率`).test(c)));
+  const people = head?.findIndex((c) => new RegExp(`${word}(登記)?人?數`).test(c)) ?? -1, rate = head?.findIndex((c) => new RegExp(`粗${word}率`).test(c)) ?? -1;
+  if (people < 1 || rate < 1) throw new Error(`${funid}: headings not found`);
+  const by = {};
+  for (const r of rows) {
+    const m = /^(\d{2,3})年\s*(\d{1,2})月\s*\/\s*([^/]+)$/.exec((r[0] ?? '').trim());
+    const code = m && (m[3].trim() === '區域別總計' ? 'all' : codeOf[m[3].trim()]);
+    if (!code) continue;
+    const n = Number(r[people].replace(/,/g, '')), p = Number(r[rate]);
+    if (!Number.isInteger(n) || !(p >= 0)) continue; // months not published yet
+    (by[code] ??= []).push([`${Number(m[1]) + 1911}-${m[2].padStart(2, '0')}`, n, p]);
   }
-  return Object.fromEntries(['all', ...Object.keys(CITIES)].map((k) => [k, [...got].map(([ym, m]) => [ym, ...m[k]])]));
+  for (const l of Object.values(by)) l.sort((a, b) => a[0].localeCompare(b[0]));
+  if (Object.keys(by).length !== 23 || !(by.all?.length >= 300)) throw new Error(`${funid}: ${Object.keys(by).length} places, ${by.all?.length} months`);
+  for (const [i, [ym, n]] of by.all.entries()) {
+    if (i && ym !== nextMonth(by.all[i - 1][0])) throw new Error(`${funid}: months jump to ${ym}`);
+    if (ym >= '2015-01' && n !== Object.entries(by).reduce((a, [k, l]) => a + (k === 'all' ? 0 : l.find((x) => x[0] === ym)?.[1] ?? 0), 0)) throw new Error(`${funid}: cities do not add up in ${ym}`);
+  }
+  return by;
 }
 
 const file = PREV && join(PREV, 'monthly.json');
 const prev = file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
 const failed = [];
 const keep = async (name, make) => { try { return await make(); } catch (e) { failed.push(`${name}: ${e.message}`); return prev?.[name] ?? null; } };
-const out = { asOf: today, loan: await keep('loan', loan), people: await keep('people', () => people(prev?.people)) };
+const out = { asOf: today, loan: await keep('loan', loan), births: await keep('births', () => register('c0120101', '出生')), deaths: await keep('deaths', () => register('c0130101', '死亡')) };
 if (failed.length) { console.error(failed.join('\n')); if (prev) out.asOf = prev.asOf; }
-if (!out.loan || !out.people) throw new Error('nothing to publish');
+if (!out.loan || !out.births || !out.deaths) throw new Error('nothing to publish');
 mkdirSync(OUT, { recursive: true });
 writeFileSync(join(OUT, 'monthly.json'), JSON.stringify(out));
 if (failed.length) writeFileSync(join(OUT, '.failed'), '');
-console.log('loan', out.loan.length, out.loan[0], out.loan.at(-1), '| people', out.people.all.length, out.people.all[0], out.people.all.at(-1));
+console.log('loan', out.loan.length, out.loan[0], out.loan.at(-1), '| births', out.births.all.length, out.births.all.at(-1), '| deaths', out.deaths.all.length, out.deaths.all.at(-1));
