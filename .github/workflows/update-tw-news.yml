@@ -1,9 +1,9 @@
-# Official housing news and the central bank's policy rates, for the free Taiwan housing app (hktw-free). Runs once a day and
+# Official housing news and the central bank's policy rates, for the free Taiwan housing app (hktw-free). Runs every hour (GitHub often starts these late) and
 # replaces the single-commit branch tw-news. No other data file is touched.
 name: update-tw-news
 on:
   schedule:
-    - cron: '23 10 * * *'   # 18:23 Taipei, after the day's releases
+    - cron: '23 * * * *'
   workflow_dispatch:
   push:
     branches: [main]
@@ -22,7 +22,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm install --no-save --no-audit --no-fund sharp@0.34
-      - run: node scripts/update-tw-news.mjs /tmp/out
+      - run: git clone -q --depth 1 -b tw-news https://github.com/${{ github.repository }} /tmp/prev || echo 'nothing published yet'
+      - run: node scripts/update-tw-news.mjs /tmp/out /tmp/prev
         env: { SHOW: "${{ github.ref != 'refs/heads/main' && '1' || '' }}" }
       - name: Publish
         env:
