@@ -147,7 +147,7 @@ async function centralBank() {
 }
 
 /** For the two feeds with every subject in them: homes, home loans and the taxes on property. */
-const PROPERTY = /房地|房屋|房東|房貸|住宅|社宅|住家|居住|租屋|租金補貼|包租|不動產|實價|預售|建案|都更|都市更新|危老|老宅|老屋|公寓|大廈|購屋|換屋|成屋|土地|地價稅|契稅|遺產|贈與|青安/;
+const PROPERTY = /房地|房屋|房東|房貸|住宅|社宅|住家|租屋|租金補貼|包租|不動產|實價|預售|建案|都更|都市更新|危老|老宅|老屋|公寓|大廈|購屋|換屋|成屋|土地|地價稅|契稅|遺產|贈與|青安/;
 const NOT_PROPERTY = /股票|股權|保單|保險|債權|股東|宗教|現金解繳|安撫奶嘴|自行車|郵輪|颱風|豪雨|候鳥|綠能|養殖|辦公廳舍|營利事業|外僑|境外|罕見|金融信任|半導體|SEMICON|徵收土地|仲介 /;
 const isProperty = (t) => PROPERTY.test(t) && !NOT_PROPERTY.test(t);
 const tag = (s, t) => { const v = between(s, `<${t}>`, `</${t}>`).trim(); return v.startsWith('<![CDATA[') ? v.slice(9, -3) : v; };
@@ -166,7 +166,7 @@ async function finance() {
   if (rows.length < 100) throw new Error(`only ${rows.length} finance releases: the feed has changed`);
   const out = rows.filter((r) => r.key && r.date >= since && isProperty(r.title)).map((r) => ({
     id: `mof-${r.key}`, date: r.date, org: '財政部', unit: '', title: r.title,
-    text: lines(r.body.replace(/\s*(?:附件[：:][^。]*?)?(?:新聞稿)?(?:聯絡人|聯絡單位|聯絡電話|撰稿人|提供單位)[\s\S]{0,240}$/, ''), true) }));
+    text: lines(r.body.replace(/\s*[（(]?\s*(?:附件[：:][^。]*?)?(?:新聞稿)?(?:聯絡人|聯絡單位|聯絡電話|撰稿人|提供單位)[\s\S]{0,240}$/, ''), true) }));
   console.log(`finance: ${rows.length}, ${out.length} on property`);
   return out;
 }
