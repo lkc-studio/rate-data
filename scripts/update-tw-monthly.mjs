@@ -6,8 +6,9 @@
  *  - 五大銀行新承做購屋貸款利率: the Central Bank's own table (cbc.gov.tw 五大銀行新承做放款金額與利率, .ods). Every month since 1994-07.
  *  - Births and deaths by household registration, with the ministry's own crude rates: 內政部統計處 出生人數性別概況─按區域別分
  *    (data.gov.tw 14233) and the matching table of deaths. Every month since 1994-01, by city.
- * Both under 政府資料開放授權條款第 1 版. OUTDIR gets monthly.json:
- *   { asOf, loan: [[YYYY-MM, rate %]], births, deaths: { months: { all|city code: [[YYYY-MM, people]] }, years: { all|city code: [[YYYY, people, crude rate]] } } }, oldest first.
+ *  - The ministry's monthly crude birth and death rates on a yearly basis, from its monthly release, since 2025-12.
+ * All under 政府資料開放授權條款第 1 版. OUTDIR gets monthly.json:
+ *   { asOf, loan: [[YYYY-MM, rate %]], births, deaths: { months: { all|city code: [[YYYY-MM, people]] }, years: { all|city code: [[YYYY, people, crude rate]] } }, rates: [[YYYY-MM, birth rate, death rate]] }, oldest first.
  * A series that cannot be read keeps its previous figures, and the run then fails after publishing so that it shows.
  */
 import { execFileSync } from 'node:child_process';
@@ -138,14 +139,47 @@ async function register(funid, word) {
   return { months, years };
 }
 
+/**
+ * [[YYYY-MM, crude birth rate, crude death rate]], per thousand and already put on a yearly basis (折合年) by the ministry, whole country:
+ * its own monthly release 民國…年…月戶口統計資料分析, about the 10th. The people in each release must be the ones in the register above.
+ */
+async function rates(births, deaths, before) {
+  const LIST = 'https://www.moi.gov.tw/News.aspx?n=9&sms=9009&PageSize=200&page=';
+  const links = new Map();
+  for (const page of [1, 2]) {
+    const html = (await get(LIST + page)).toString('utf8');
+    for (const [a, href] of html.matchAll(/<a\b[^>]*href="([^"]*News_Content[^"]*)"[^>]*>[\s\S]*?<\/a>/g)) {
+      const m = /民國(\d{3})年(\d{1,2})月戶口統計資料分析/.exec(a);
+      if (m) links.set(`${Number(m[1]) + 1911}-${m[2].padStart(2, '0')}`, new URL(href.replace(/&amp;/g, '&'), LIST).href);
+    }
+  }
+  if (!links.size) throw new Error('no monthly release found');
+  const out = new Map((before ?? []).map((x) => [x[0], x]));
+  for (const [ym, url] of links) {
+    if (out.has(ym)) continue;
+    const text = (await get(url)).toString('utf8').replace(/<[^>]*>/g, '').replace(/\s+/g, '');
+    const one = (word, list) => {
+      const m = new RegExp(`${word}數為([\\d,]+)人.{0,60}?折合年粗${word}率為(?:千分之)?(\\d+\\.\\d+)`).exec(text);
+      const n = list.find((x) => x[0] === ym)?.[1];
+      if (!m || !(Number(m[2]) > 1 && Number(m[2]) < 30)) throw new Error(`${ym}: no ${word} rate`);
+      if (n !== undefined && Number(m[1].replace(/,/g, '')) !== n) throw new Error(`${ym}: ${word} ${m[1]} in the release, ${n} in the register`);
+      return Number(m[2]);
+    };
+    out.set(ym, [ym, one('出生', births.months.all), one('死亡', deaths.months.all)]);
+  }
+  return [...out.values()].sort((a, b) => a[0].localeCompare(b[0]));
+}
+
 const file = PREV && join(PREV, 'monthly.json');
 const prev = file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
 const failed = [];
 const keep = async (name, make) => { try { return await make(); } catch (e) { failed.push(`${name}: ${e.message}`); return prev?.[name] ?? null; } };
 const out = { asOf: today, loan: await keep('loan', loan), births: await keep('births', () => register('c0120101', '出生')), deaths: await keep('deaths', () => register('c0120201', '死亡')) };
+if (out.births && out.deaths) out.rates = await keep('rates', () => rates(out.births, out.deaths, prev?.rates)) ?? [];
 if (failed.length) { console.error(failed.join('\n')); if (prev) out.asOf = prev.asOf; }
 if (!out.loan || !out.births || !out.deaths) throw new Error('nothing to publish');
 mkdirSync(OUT, { recursive: true });
 writeFileSync(join(OUT, 'monthly.json'), JSON.stringify(out));
 if (failed.length) writeFileSync(join(OUT, '.failed'), '');
+console.log('rates', JSON.stringify(out.rates));
 console.log('loan', out.loan.length, out.loan[0], out.loan.at(-1), '| births', out.births.months.all.at(-1), out.births.years.all.at(-1), '| deaths', out.deaths.months.all.at(-1), out.deaths.years.all.at(-1));
