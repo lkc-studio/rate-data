@@ -6,6 +6,8 @@
  *  1. its door number is listed in the register (singly, or inside a listed range), or
  *  2. it was completed on the same day, on the same road, with the same number of storeys as homes matched by 1,
  *     and those all belong to one community (a register often lists one door for a whole development).
+ *  3. it was completed on the same day on the same road as homes matched above, whatever its storeys, those all belong to one
+ *     community, and a pre-sale project of exactly that name was filed on that road (towers of one project often differ in height).
  * Anything else stays unnamed. 臺中市 and 屏東縣 publish names without addresses, and the other cities publish nothing.
  */
 const CATALOG = 'https://data.gov.tw/datasets/export/csv';
@@ -140,8 +142,8 @@ export async function loadRegisters(parseCsv, cities, prev) {
   return out;
 }
 
-/** Sets x.com on every sale and rental of one city. Returns how many were named by door and by building. */
-export function nameHomes(register, city, homes) {
+/** Sets x.com on every sale and rental of one city. `projects`: rows of tw-presale's <code>.json. Returns how many were named by door, by building and by project. */
+export function nameHomes(register, city, homes, projects = []) {
   const dists = [...new Set(homes.map((x) => x.dist))].filter(Boolean).sort((a, b) => b.length - a.length);
   const single = new Map(), ranges = new Map();
   for (const [d, name, addr] of register) {
@@ -178,6 +180,20 @@ export function nameHomes(register, city, homes) {
     }
   }
   for (const x of homes) if (!x.com && x.g && groups.get(x.g)?.size === 1) { x.com = [...groups.get(x.g)][0]; byBuilding++; }
+  // Rule 3. Names must agree in full: 第一期 and 第二期 on one road are different communities.
+  let byProject = 0;
+  const filed = new Set(projects.map(([name, dist, road]) => `${dist}|${clean(road)}|${clean(name)}`));
+  const days = new Map();
+  const dayOf = (x) => `${x.dist}|${x.k.road}|${x.day}`;
+  for (const x of homes) if (x.com && x.g) {
+    if (!days.has(dayOf(x))) days.set(dayOf(x), new Set());
+    days.get(dayOf(x)).add(x.com);
+  }
+  for (const x of homes) if (!x.com && x.g) {
+    const s = days.get(dayOf(x));
+    const name = s?.size === 1 ? [...s][0] : '';
+    if (name && filed.has(`${x.dist}|${x.k.road}|${clean(name)}`)) { x.com = name; byProject++; }
+  }
   // A door named in one record names the same door in records without a completion date.
   for (const x of homes) if (x.com && x.k) {
     const id = `${x.dist}|${x.k.base}|${x.k.no}|${x.k.sub}`;
@@ -188,5 +204,5 @@ export function nameHomes(register, city, homes) {
     const s = doorsSeen.get(`${x.dist}|${x.k.base}|${x.k.no}|${x.k.sub}`);
     if (s?.size === 1) { x.com = [...s][0]; byBuilding++; }
   }
-  return { homes: homes.length, byDoor, byBuilding };
+  return { homes: homes.length, byDoor, byBuilding, byProject };
 }

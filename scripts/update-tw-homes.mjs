@@ -355,6 +355,14 @@ for (const s of missing.slice(0, 1)) {
 const since = nSeasons > 6 ? '2000-01' : from12.slice(0, 7);
 
 const registers = await loadRegisters(parseCsv, CITIES, (code) => (PREV ? readPrev(`communities/${code}.json`) : null));
+/** Pre-sale projects as filed (branch tw-presale). Without them homes are still named, only by fewer rules. */
+async function projectsOf(code) {
+  try {
+    const res = await fetch(`https://raw.githubusercontent.com/lkc-studio/rate-data/tw-presale/${code}.json`, { signal: AbortSignal.timeout(60_000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()).projects ?? [];
+  } catch (e) { console.warn('projects', code, 'failed:', String(e)); return []; }
+}
 const named = {};
 const all = { S: [], P: [], R: [] };
 const cities = [];
@@ -366,7 +374,7 @@ for (const [code, name] of Object.entries(CITIES)) {
   const yS = S.filter((x) => x.date >= from12), yP = P.filter((x) => x.date >= from12);
   if (registers[code]) {
     write(`communities/${code}.json`, registers[code]);
-    named[code] = nameHomes(registers[code], name, [...yS, ...R]);
+    named[code] = nameHomes(registers[code], name, [...yS, ...R], await projectsOf(code));
     console.log('named', name, JSON.stringify(named[code]));
   }
   const g = { S: group(yS, (x) => x.dist), P: group(yP, (x) => x.dist), R: group(R, (x) => x.dist) };
