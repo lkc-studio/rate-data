@@ -6,12 +6,14 @@
  * 實價登錄 (Ministry of the Interior, 政府資料開放授權條款第 1 版): season files plus the running ten-day releases, read by the same rules as
  * update-tw-homes.mjs (homes only, without deals the ministry's note marks as special, and without cancelled pre-sales).
  * OUTDIR gets index.json, sale/<year>/<city code>/<district>.json and pre/<city code>/<district>.json (all years together, so a
- * project's deals load as one file). Rows are newest first; nothing is worked out beyond units (萬, 坪).
+ * project's deals load as one file). Rows are newest first; nothing is worked out beyond units (萬, 坪), the community name (by the rules of
+ * tw-communities.mjs, from the registers update-tw-homes keeps on branch tw-homes) and whether a home was sold within two years of completion.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { nameHomes } from './tw-communities.mjs';
 
 const OUT = process.argv[2];
 if (!OUT) throw new Error('usage: update-tw-history.mjs OUTDIR');
@@ -192,6 +194,15 @@ for (const s of missing.slice(0, 1)) {
       if (stamp < today.replace(/-/g, '')) zip(`${LVR}/DownloadHistory?type=history&fileName=${stamp}`, stamp);
     }
 }
+/** A file another job published on one of this repository's branches; [] when it is not there, so homes only go without a name. */
+async function published(path) {
+  try {
+    const res = await fetch(`https://raw.githubusercontent.com/lkc-studio/rate-data/${path}`, { signal: AbortSignal.timeout(60_000) });
+    if (res.status === 404) return [];
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } catch (e) { console.warn(path, 'failed:', String(e)); return []; }
+}
 const from = `${now8().getUTCFullYear() - YEARS}-01-01`;
 const newest = (a, b) => b.date.localeCompare(a.date);
 const index = { asOf: today, from, to: '', cities: {} };
@@ -199,14 +210,16 @@ let nSale = 0, nPre = 0, nPark = 0;
 for (const [code, name] of Object.entries(CITIES)) {
   const S = pooled(code, 'a').filter((x) => x.date >= from && x.dist), P = pooled(code, 'b').filter((x) => x.date >= from && x.dist);
   if (!S.length && !P.length) continue;
+  const register = await published(`tw-homes/communities/${code}.json`);
+  if (register.length) console.log('named', name, JSON.stringify(nameHomes(register, name, S, (await published(`tw-presale/${code}.json`)).projects ?? [])));
   const strip = (a, d) => a.replace(name, '').replace(d, '');
   /** district → [finished homes by year, pre-sales] */
   const dists = {};
   for (const [d, l] of group(S, (x) => x.dist)) {
     const years = {};
     for (const [y, v] of group(l, (x) => x.date.slice(0, 4))) {
-      // [date, address, type, total 萬, 萬/坪, 坪, floor, floors, rooms, 廳, 衛, built year, 1 = with parking]
-      write(`sale/${y}/${code}/${d}.json`, v.sort(newest).map((x) => [x.date, strip(x.addr, d), x.type, r0(x.total), r1(x.unit), r1(x.ping), x.floor, x.floors, x.rooms || 0, x.halls || 0, x.baths || 0, x.built, x.park ? 1 : 0]));
+      // [date, address, type, total 萬, 萬/坪, 坪, floor, floors, rooms, 廳, 衛, built year, 1 = with parking, community or '', 1 = sold within two years of completion]
+      write(`sale/${y}/${code}/${d}.json`, v.sort(newest).map((x) => [x.date, strip(x.addr, d), x.type, r0(x.total), r1(x.unit), r1(x.ping), x.floor, x.floors, x.rooms || 0, x.halls || 0, x.baths || 0, x.built, x.park ? 1 : 0, x.com ?? '', x.age !== null && x.age < 2 ? 1 : 0]));
       years[y] = v.length;
     }
     dists[d] = [years, 0];
