@@ -142,9 +142,12 @@ export async function loadRegisters(parseCsv, cities, prev) {
   return out;
 }
 
-/** Sets x.com on every sale and rental of one city. `projects`: rows of tw-presale's <code>.json. Returns how many were named by door, by building and by project. */
-export function nameHomes(register, city, homes, projects = []) {
-  const dists = [...new Set(homes.map((x) => x.dist))].filter(Boolean).sort((a, b) => b.length - a.length);
+/**
+ * Sets x.com on every sale and rental of one city. `projects`: rows of tw-presale's <code>.json. `others`: records that are not homes
+ * (parking spaces); they are named from the register and from the homes at the same door or in the same building, and never change a home's name. Returns how many were named by door, by building and by project.
+ */
+export function nameHomes(register, city, homes, projects = [], others = []) {
+  const dists = [...new Set([...homes, ...others].map((x) => x.dist))].filter(Boolean).sort((a, b) => b.length - a.length);
   const single = new Map(), ranges = new Map();
   for (const [d, name, addr] of register) {
     const dist = dists.find((x) => clean(addr).includes(clean(x))) ?? dists.find((x) => d && x.startsWith(d)) ?? (dists.length === 1 || !/區|鄉|鎮/.test(addr) ? '' : null);
@@ -159,21 +162,26 @@ export function nameHomes(register, city, homes, projects = []) {
       }
     }
   }
-  let byDoor = 0, byBuilding = 0;
-  const groups = new Map(), doorsSeen = new Map();
-  for (const x of homes) {
-    const k = door(street(x.addr, city, x.dist));
-    if (!k) continue;
-    x.k = k;
-    for (const d of [x.dist, '']) {
+  /** The register's name for a door, looked up in its district first, then among entries that give no district. */
+  const listed = (dist, k) => {
+    for (const d of [dist, '']) {
       const b = `${d}|${k.base}`;
       const hit = single.get(`${b}|${k.no}|${k.sub}`) ?? single.get(`${b}|${k.no}|0`)
         ?? (() => {
           const r = (ranges.get(b) ?? []).filter((r) => k.no >= r.from && k.no <= r.to && ((r.to - r.from) % 2 === 1 || (k.no - r.from) % 2 === 0));
           return new Set(r.map((y) => y.name)).size === 1 ? r[0].name : undefined;
         })();
-      if (hit) { x.com = hit; byDoor++; break; }
+      if (hit) return hit;
     }
+  };
+  let byDoor = 0, byBuilding = 0;
+  const groups = new Map(), doorsSeen = new Map();
+  for (const x of homes) {
+    const k = door(street(x.addr, city, x.dist));
+    if (!k) continue;
+    x.k = k;
+    const hit = listed(x.dist, k);
+    if (hit) { x.com = hit; byDoor++; }
     if (x.day) {
       x.g = `${x.dist}|${k.road}|${x.day}|${x.floors}`;
       if (x.com) { if (!groups.has(x.g)) groups.set(x.g, new Set()); groups.get(x.g).add(x.com); }
@@ -204,5 +212,13 @@ export function nameHomes(register, city, homes, projects = []) {
     const s = doorsSeen.get(`${x.dist}|${x.k.base}|${x.k.no}|${x.k.sub}`);
     if (s?.size === 1) { x.com = [...s][0]; byBuilding++; }
   }
-  return { homes: homes.length, byDoor, byBuilding, byProject };
+  let named = 0;
+  const only = (s) => (s?.size === 1 ? [...s][0] : undefined);
+  for (const x of others) {
+    const k = door(street(x.addr, city, x.dist));
+    if (!k) continue;
+    x.com = listed(x.dist, k) ?? only(doorsSeen.get(`${x.dist}|${k.base}|${k.no}|${k.sub}`)) ?? (x.day ? only(groups.get(`${x.dist}|${k.road}|${x.day}|${x.floors}`)) : undefined);
+    if (x.com) named++;
+  }
+  return { homes: homes.length, byDoor, byBuilding, byProject, others: others.length, othersNamed: named };
 }
